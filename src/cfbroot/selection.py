@@ -241,8 +241,8 @@ COMMITTEE_SD = 0.050
 # committee's place less its own. Each week a team keeps KEEP of its gap and
 # takes a share of what the week's games did to its rating: TAKE_QUIET if it
 # won, or had no game, without beating a ranked team; TAKE_RANKED_WIN if it
-# beat one; TAKE_LOSS if it lost. STEP_SD is a week's noise for the first
-# kind and STEP_SD_MOVED for the other two.
+# beat one; TAKE_LOSS if it lost. STEP_SD, STEP_SD_RANKED_WIN and
+# STEP_SD_LOSS are a week's noise for each.
 #
 # The committee keeps teams that keep winning where it had them. Between two
 # rankings it swaps two neighbours that both won 11% of the time, and drops a
@@ -254,16 +254,23 @@ COMMITTEE_SD = 0.050
 # 2.10, and 1.54 against 1.69 one ranking on; with the settings for each
 # season picked on the others, 1.98 against 2.10, better in eight of eleven.
 # The noise is set by the odds of finishing inside the 4th, 8th, 12th, 16th
-# and 25th places: a log loss of 22.1 against 23.2 one ranking on, 25.0
+# and 25th places: a log loss of 22.6 against 23.2 one ranking on, 25.5
 # against 25.3 two on, and worse from three on, where the games decide far
-# more than the committee does. More noise on the quiet teams scores a little
-# better and brings the swaps back. python -m cfbroot.lean.
+# more than the committee does. More noise scores a little better and moves
+# teams further than the committee does. With 0.08 on a win over a ranked
+# team, as on a loss, a team ranked 19th to 25th that won one moved up 5.1
+# places with a spread of 3.7 and up to 14, where the committee moves it 5.4
+# with a spread of 2.5 and 12 at most (Washington jumping from 24th to 12th
+# after beating Oregon, which Kai flagged on 2026-11-29). At 0.04 that is 5.4,
+# 2.4 and 12, and the same holds from 11th to 18th and in the top 10.
+# python -m cfbroot.lean.
 KEEP = 0.9
 TAKE_QUIET = 0.4
 TAKE_RANKED_WIN = 0.75
 TAKE_LOSS = 1.2
 STEP_SD = 0.02
-STEP_SD_MOVED = 0.08
+STEP_SD_RANKED_WIN = 0.04
+STEP_SD_LOSS = 0.08
 # The step into the last ranking is its own case, since only the title games
 # are played: a team in none of them keeps the place the committee gave it,
 # and the teams in them move by what the game does to their ratings, with

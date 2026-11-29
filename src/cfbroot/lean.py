@@ -40,7 +40,7 @@ def takes() -> tuple[float, float, float]:
 
 def step_sds() -> tuple[float, float, float]:
     """A week's committee noise for each kind of week."""
-    return (selection.STEP_SD, selection.STEP_SD_MOVED, selection.STEP_SD_MOVED)
+    return (selection.STEP_SD, selection.STEP_SD_RANKED_WIN, selection.STEP_SD_LOSS)
 
 
 def gaps(vals: dict, poll: dict) -> dict:
@@ -395,8 +395,10 @@ def measure(years: list[int], draws: int = 40) -> None:
           f"{sum(a < b for a, b in held)} of {len(held)}; most picked "
           f"{collections.Counter(picks).most_common(1)[0][0]}", flush=True)
 
-    print("\nNoise, log loss on the odds of finishing inside each cut line")
-    sqs, sms = (0.0, 0.01, 0.02, 0.03, 0.04), (0.04, 0.06, 0.08, 0.10)
+    print("\nNoise, log loss on the odds of finishing inside each cut line;")
+    print("quiet, then a win over a ranked team, then a loss")
+    grid = [(sq, sr, sl) for sq in (0.0, 0.01, 0.02, 0.03, 0.04)
+            for sr in (0.02, 0.04, 0.06, 0.08) for sl in (0.06, 0.08, 0.10)]
     loss = collections.defaultdict(dict)
     old = {}
     for i, r in enumerate(runs):
@@ -404,18 +406,18 @@ def measure(years: list[int], draws: int = 40) -> None:
             if len(r.steps) < k:
                 continue
             names = r.chain(k, keep, take, (0.0, 0.0, 0.0))[:60]
-            for sq, sm in itertools.product(sqs, sms):
-                loss[(sq, sm)][(i, k)] = _loss(
-                    [r.chain(k, keep, take, (sq, sm, sm), rng) for _ in range(draws)],
+            for g in grid:
+                loss[g][(i, k)] = _loss(
+                    [r.chain(k, keep, take, g, rng) for _ in range(draws)],
                     r.target(k), names)
             old[(i, k)] = _loss([r.carry(k, rng) for _ in range(draws)], r.target(k), names)
     print("   rankings on      " + "  ".join(f"{k:>6}" for k in ks))
     print("   old carry        " + "  ".join(
         f"{np.mean([old[x] for x in keys if x[1] == k]):6.1f}" for k in ks))
-    for sq, sm in itertools.product(sqs, sms):
-        mark = "  <- now" if (sq, sm) == (sd[0], sd[1]) else ""
-        print(f"   {sq:.2f} {sm:.2f}        " + "  ".join(
-            f"{np.mean([loss[(sq, sm)][x] for x in keys if x[1] == k]):6.1f}" for k in ks) + mark)
+    for g in grid:
+        mark = "  <- now" if g == tuple(sd) else ""
+        print(f"   {g[0]:.2f} {g[1]:.2f} {g[2]:.2f}   " + "  ".join(
+            f"{np.mean([loss[g][x] for x in keys if x[1] == k]):6.1f}" for k in ks) + mark)
 
     print("\nTwo teams that both won, swapping places from one ranking to the next")
     print("                     neighbours  2-3 apart  4+ apart  dropped 3+")
@@ -426,7 +428,32 @@ def measure(years: list[int], draws: int = 40) -> None:
                                                   for _ in range(8)])):
         a, b, c, d = _swaps(one, fn)
         print(f"   {name:16s} {a:10.1%} {b:10.1%} {c:9.1%} {d:11.1%}", flush=True)
+    print("\nPlaces moved after a win over a ranked team or a loss, by place before")
+    print("                                             mean  spread  most")
+    for name, fn in (("committee", lambda r: [sorted(r.target(1), key=r.target(1).get)]),
+                     ("weekly update", lambda r: [r.chain(1, keep, take, sd, rng)
+                                                  for _ in range(8)])):
+        for kind_name, which in (("beat a ranked team", RANKED_WIN), ("lost", LOSS)):
+            for lo, hi in ((1, 10), (11, 18), (19, 25)):
+                v = np.array(_moves(one, fn, which, lo, hi))
+                most = v.min() if which == RANKED_WIN else v.max()
+                print(f"   {name:14s} {kind_name:18s} {lo:2d}-{hi:<2d} {v.mean():+6.2f}"
+                      f" {v.std():6.2f}  {most:+4d}", flush=True)
     measure_last(years, draws, rng)
+
+
+def _moves(runs, orders_of, which, lo, hi) -> list:
+    """How far the teams ranked ``lo`` to ``hi`` that had one kind of week
+    moved by the next ranking."""
+    out = []
+    for r in runs:
+        pa = r.polls[r.a]
+        kind = kinds(r.steps[0][2], set(pa))
+        for order in orders_of(r):
+            place = {t: i + 1 for i, t in enumerate(order)}
+            out += [min(place.get(t, DEPTH + 1), DEPTH + 1) - pa[t] for t, k in kind.items()
+                    if k == which and t in pa and lo <= pa[t] <= hi]
+    return out
 
 
 def measure_last(years: list[int], draws: int, rng) -> None:

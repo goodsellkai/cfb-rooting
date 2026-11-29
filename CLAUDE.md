@@ -246,8 +246,10 @@ section that stays on screen after the app loads and is what crawlers read.
   ranking after it is the one before moved by that week's results
   (`lean.update()`): a team keeps `KEEP` of its gap and takes a share of its
   rating change by its kind of week (`TAKE_QUIET` for a win over an unranked
-  team or a bye, `TAKE_RANKED_WIN`, `TAKE_LOSS`), with `STEP_SD` or
-  `STEP_SD_MOVED` of noise. The kernel, a sample season and `committee_now()`
+  team or a bye, `TAKE_RANKED_WIN`, `TAKE_LOSS`), with `STEP_SD`,
+  `STEP_SD_RANKED_WIN` or `STEP_SD_LOSS` of noise. A ranked win had the loss's
+  0.08 until Kai saw Washington jump from 24th to 12th after beating Oregon
+  (2026-11-29); at 0.04 the spread of those jumps matches the committee's. The kernel, a sample season and `committee_now()`
   all chain it the same way (`sample._chain`). The kernel fits the model's
   rating for each week in between with stacked weekly systems
   (`WeeklySystems`), and for the last week before the title games uses the

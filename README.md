@@ -123,9 +123,11 @@ committee's latest. A team's gap is the rating of the team the model has at
 the committee's place, less its own. Each week a team keeps 90% of its gap and
 takes a share of what the week's games did to its rating: 40% if it won
 without beating a ranked team, or had no game, 75% if it beat a ranked team,
-and 120% if it lost. Each week has its own noise, 0.02 for the first kind and
-0.08 for the other two. A head to head result the committee had already seen
-and ranked against does not swap the two teams again.
+and 120% if it lost. Each week has its own noise: 0.02, 0.04 and 0.08 for
+the three. A head to head result the committee had already seen and ranked
+against does not swap the two teams again. A team ranked 19th to 25th that
+beats a ranked team moves up 5.4 places on average with a spread of 2.4, as
+the committee's have.
 
 That is because the committee keeps teams that keep winning where it had
 them. Between two rankings it swaps two neighbours that both won 11% of the
