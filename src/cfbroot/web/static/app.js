@@ -308,11 +308,14 @@ function team(idx) {
 }
 
 /** A team's place in the published polls: the committee's once it starts, the
- * AP's before that. These are the real polls, not the model's ranking. */
+ * AP's before that. These are the real polls, not the model's ranking. Once
+ * the committee ranks, a team outside its top 25 has no number, whatever the
+ * AP says. */
 function pollRank(idx) {
   const p = STATE.polls || {};
+  const committee = Object.keys(p.cfp || {}).length > 0;
   const cfp = (p.cfp || {})[String(idx)];
-  const ap = (p.ap || {})[String(idx)];
+  const ap = committee ? undefined : (p.ap || {})[String(idx)];
   return { cfp, ap, best: cfp || ap, kind: cfp ? "CFP" : "AP" };
 }
 

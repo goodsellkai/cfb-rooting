@@ -562,11 +562,11 @@ def card_story(state, team, payload, week):
 
     w, l, cw, cl, _ = record(state, team.idx)
     rec = f"{w}-{l}" + (f" ({cw}-{cl} {conf})" if cw + cl and not indie else "")
-    for kind, name in (("cfp", "CFP"), ("ap", "AP")):
-        rank = state.polls.get(kind, {}).get(team.idx)
-        if rank:
-            rec += f", {name} No. {rank}"
-            break
+    # The committee's rank once it ranks anyone, and the AP's only before.
+    kind, name = ("cfp", "CFP") if state.polls.get("cfp") else ("ap", "AP")
+    rank = state.polls.get(kind, {}).get(team.idx)
+    if rank:
+        rec += f", {name} No. {rank}"
 
     games = [g for g in payload["games"] if key and g["week"] == week
              and g["swings"][key].get("sig_week")]
