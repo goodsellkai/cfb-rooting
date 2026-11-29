@@ -51,7 +51,11 @@ that fetches. `season.py` builds the state and holds `kernel_inputs()`, which
 flattens everything into numpy arrays once so the kernel never touches Python
 objects. `conference_rules.py` encodes each league's real tiebreakers as step
 codes. `cache.py` keeps responses on disk and falls back to a stale copy rather
-than failing a build.
+than failing a build. ESPN lists a title game before both teams are known, with
+the open side as "TBD" and a negative id; `build_season` drops it
+(`unset_side`), since the simulation plays that title game from the standings.
+Kept, it was an extra game against an FCS team named TBD, which New Mexico and
+UTSA carried on 28 November 2026 as an 11-2 record.
 
 **`sim/`** is the engine. `kernels.py` is numba, compiled once and cached, and
 runs every simulated season in parallel: play the games, rate the teams, order

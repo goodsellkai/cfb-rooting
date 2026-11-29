@@ -24,6 +24,19 @@ AWAY_WON = 2
 
 CCG_PATTERN = re.compile(r"champion", re.IGNORECASE)
 _STOPWORDS = re.compile(r"\b(university|univ|college|the|of)\b")
+# What ESPN calls a side not settled yet, such as a title game opponent
+# before the last week. It gives that side a negative id.
+UNSET_SIDE = {"tbd", "tba"}
+
+
+def unset_side(team_id, name) -> bool:
+    """True for a placeholder rather than a team."""
+    try:
+        if team_id is not None and int(team_id) < 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return normalise_name(name or "") in UNSET_SIDE
 
 
 def normalise_name(name: str) -> str:
@@ -553,6 +566,13 @@ def build_season(year: int, teams_raw: list[dict], conferences_raw: list[dict],
     games: list[dict] = []
     max_week = max((int(g.get("week") or 0) for g in games_raw), default=0)
     for g in games_raw:
+        # A title game ESPN lists before both teams are known is not a game
+        # yet. Kept, its open side became an FCS team the other side nearly
+        # always beat, an extra regular-season win on top of the title game
+        # the simulation plays from the standings anyway.
+        if (unset_side(g.get("home_id"), g.get("home_team"))
+                or unset_side(g.get("away_id"), g.get("away_team"))):
+            continue
         hi = ensure_team(g.get("home_id"), g.get("home_team"), g.get("home_conference"),
                          g.get("home_abbr"), g.get("home_logo"))
         ai = ensure_team(g.get("away_id"), g.get("away_team"), g.get("away_conference"),

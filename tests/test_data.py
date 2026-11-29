@@ -198,8 +198,9 @@ def test_default_year_rolls_over_in_july():
 
 # Conference title games
 
-def _season_with_note(note, conference_game=True):
-    """A 4-team conference plus one extra game carrying ``note``."""
+def _season_with_note(note, conference_game=True, away=(3, "C", "Test Conf")):
+    """A 4-team conference plus one extra game carrying ``note``, against
+    ``away`` (id, name, conference)."""
     from cfbroot.data.season import build_season
     teams = ["A", "B", "C", "D"]
     teams_raw = [{"id": i + 1, "school": t, "conference": "Test Conf",
@@ -215,8 +216,8 @@ def _season_with_note(note, conference_game=True):
          "away_id": 2, "away_team": "B", "home_conference": "Test Conf",
          "away_conference": "Test Conf"},
         {**base, "id": 2, "week": 14, "home_id": 1, "home_team": "A",
-         "away_id": 3, "away_team": "C", "home_conference": "Test Conf",
-         "away_conference": "Test Conf", "neutral_site": True,
+         "away_id": away[0], "away_team": away[1], "home_conference": "Test Conf",
+         "away_conference": away[2], "neutral_site": True,
          "conference_game": conference_game, "notes": note},
     ]
     fpi_raw = [{"team": t, "fpi": 0.0} for t in teams]
@@ -245,6 +246,18 @@ def test_a_bowl_game_is_not_mistaken_for_a_title_game():
     s = _season_with_note("Rose Bowl")
     assert sum(g["is_ccg"] for g in s.games) == 0
     assert s.conferences[0].fixed_ccg is None
+
+
+def test_a_title_game_with_a_side_still_to_be_settled_is_not_played():
+    # How ESPN lists one: the open side is "TBD", with a negative id.
+    from cfbroot.data.season import unset_side
+    assert unset_side(-2, "Louisiana Tech") and unset_side(None, "TBD")
+    assert not unset_side(167, "New Mexico")
+    s = _season_with_note("Test Conf Championship", away=(-2, "TBD", None))
+    assert [g["week"] for g in s.games] == [5]
+    assert not any(t.school == "TBD" for t in s.teams)
+    assert s.conferences[0].fixed_ccg is None
+    assert s.kernel_inputs().g_home.size == 1
 
 
 def test_a_played_title_game_pins_the_champion():
