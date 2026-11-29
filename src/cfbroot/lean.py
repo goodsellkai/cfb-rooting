@@ -1,23 +1,26 @@
-"""The committee's own view of each team, carried into the simulation.
+"""The committee's own ranking, carried into the simulation.
 
-Once the committee has published a ranking, where it disagrees with the model
-is known rather than guessed. A team's gap is that disagreement in the model's
-own units: the rating of the team the model has at the committee's place, less
-the team's own. Most of a gap is still there in the committee's next ranking
-and in its last, so a share of it is added to the team's rating on selection
-day in every simulated season, and the noise that stood in for not knowing
-the committee's mind is set to what is left once it is known.
+Once the committee has published a ranking, its next one is that ranking moved
+by the week's results, not a fresh look at the season. A team's gap is where
+the committee has it against the model, in the model's own units: the rating
+of the team the model has at the committee's place, less the team's own. From
+one ranking to the next most of the gap lasts, and a team moves by a share of
+what its games did to its rating: a little for a win, more for beating a
+ranked team, all of it and then some for a loss. Every simulated season chains
+those weeks from the committee's latest ranking to selection day.
 
-Run ``python -m cfbroot.lean`` to measure both against the committee's polls
-since 2014. It prints the numbers in ``selection.LEAN_SHARE`` and
-``selection.LEAN_SD``. For every pair of polls in a season it takes the gaps
-at the earlier one, adds a share to the model's rating at the later one, and
-scores the order against what the committee published.
+Run ``python -m cfbroot.lean`` to measure the settings in ``selection``
+(KEEP, TAKE_*, STEP_SD*) against the committee's polls since 2014: every run
+of one to four rankings, scored on places off the later one, on the odds of
+finishing inside the cut lines, and on how often two teams that both won swap
+places. ``--last`` measures the step into the last ranking.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
+import itertools
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -25,6 +28,19 @@ import numpy as np
 from . import massey, selection
 
 DEPTH = 25      # the committee publishes a top 25
+
+# A team's week, as the committee reads it.
+QUIET, RANKED_WIN, LOSS = 0, 1, 2
+
+
+def takes() -> tuple[float, float, float]:
+    """How much of a week's rating change each kind of week carries."""
+    return (selection.TAKE_QUIET, selection.TAKE_RANKED_WIN, selection.TAKE_LOSS)
+
+
+def step_sds() -> tuple[float, float, float]:
+    """A week's committee noise for each kind of week."""
+    return (selection.STEP_SD, selection.STEP_SD_MOVED, selection.STEP_SD_MOVED)
 
 
 def gaps(vals: dict, poll: dict) -> dict:
@@ -49,18 +65,53 @@ def gaps(vals: dict, poll: dict) -> dict:
     return out
 
 
-def _at(table, steps: int) -> float:
-    return float(table[min(max(steps, 0), len(table) - 1)])
+def results(games, lo: int, hi: int) -> list[tuple[int, int]]:
+    """(winner, loser) team indices for the regular-season games played in
+    weeks ``lo`` to ``hi``."""
+    out = []
+    for g in games:
+        if g["is_ccg"] or g["status"] == 0 or not lo <= g["week"] <= hi:
+            continue
+        h, a = g["home_idx"], g["away_idx"]
+        out.append((h, a) if g["status"] == 1 else (a, h))
+    return out
 
 
-def share(steps: int) -> float:
-    """How much of a gap is still there that many polls later."""
-    return _at(selection.LEAN_SHARE, steps)
+def kinds(played, ranked) -> dict:
+    """Each team's week from its results: LOSS if it lost a game, RANKED_WIN
+    if it beat a team in ``ranked`` and lost none, and QUIET otherwise, which
+    is also a team with no game."""
+    out = {}
+    for _, lost in played:
+        out[lost] = LOSS
+    for won, lost in played:
+        if out.get(won) != LOSS and lost in ranked:
+            out[won] = RANKED_WIN
+    return out
 
 
-def noise(steps: int) -> float:
-    """The committee noise that many polls after its last ranking."""
-    return _at(selection.LEAN_SD, steps)
+def update(base: dict, before: dict, after: dict, kind: dict, rng=None,
+           keep: float | None = None, take=None, sd=None) -> dict:
+    """The committee's next ranking, as a rating per team.
+
+    ``base`` is each team's rating at the committee's last ranking, its gap
+    included; ``before`` is the model's rating then and ``after`` the model's
+    now. A team keeps ``keep`` of its gap and takes the share of its rating
+    change that its week's kind says, plus that kind's noise when ``rng`` is
+    given. The settings default to selection's.
+    """
+    keep = selection.KEEP if keep is None else keep
+    take = takes() if take is None else take
+    sd = step_sds() if sd is None else sd
+    out = {}
+    for t, now in after.items():
+        was = before.get(t, now)
+        k = kind.get(t, QUIET)
+        v = was + keep * (base.get(t, was) - was) + take[k] * (now - was)
+        if rng is not None and sd[k] > 0:
+            v += sd[k] * rng.normal()
+        out[t] = v
+    return out
 
 
 @dataclass
@@ -68,19 +119,39 @@ class Lean:
     """What the committee's latest ranking says about a season in progress."""
 
     week: int | None = None                     # the poll's week, None without one
-    gap: dict = field(default_factory=dict)     # team index -> gap, in full
+    gap: dict = field(default_factory=dict)     # team index -> gap
     left: int = 0                               # polls still to come after it
     poll: dict = field(default_factory=dict)    # team index -> the committee's place
     final: bool = False                         # it is the one the field came from
     rated: dict = field(default_factory=dict)   # team index -> the model's rating then
+    # (winner, loser) schools of games the committee had seen and still ranked
+    # the loser higher; the head to head pass leaves those alone.
+    kept: frozenset = frozenset()
 
     @property
     def holds(self) -> bool:
         """Only the title games are left before the last ranking. The
         committee does not rank the rest again that week, so a team without a
-        title game keeps the place it has, gap and all, and the two teams in
-        each game move by what the game does to their ratings."""
+        title game keeps the place it has, and the two teams in each game move
+        by what the game does to their ratings."""
         return self.week is not None and self.left == 1 and not self.final
+
+    @property
+    def chained(self) -> bool:
+        """Selection day comes from this ranking, moved week by week."""
+        return self.week is not None and not self.final
+
+    def weeks(self) -> list[int]:
+        """The weeks of games between this ranking and the last one before
+        the title games, each of which moves the ranking once."""
+        if self.week is None or self.final:
+            return []
+        return list(range(self.week, self.week + self.left - 1))
+
+    def base(self) -> dict:
+        """Each team's rating as the committee ranked it: the model's then,
+        plus its gap."""
+        return {i: v + self.gap.get(i, 0.0) for i, v in self.rated.items()}
 
     def settle(self, order: list, names: dict) -> list:
         """``order`` with the committee's own top 25 put first, as it ranked
@@ -89,27 +160,15 @@ class Lean:
         held = set(top)
         return top + [t for t in order if t not in held]
 
-    def carried(self, steps: int | None = None) -> dict:
-        """The gaps as they count that many polls on; on selection day if
-        ``steps`` is left out."""
-        if steps is None:
-            s = 1.0 if self.holds else share(self.left)
-        else:
-            s = share(steps)
-        return {i: s * v for i, v in self.gap.items()}
-
     def sd(self, base: float) -> float:
-        """Committee noise on selection day for a team in no title game.
-        The last ranking comes after the title games and ranks only the teams
-        in them again, so the rest have one ranking fewer to move in. ``base``
-        is the setting without a poll, and scales the answer, so a caller
-        that switched it off keeps it off."""
-        if self.week is None or selection.COMMITTEE_SD <= 0:
-            return base
-        return base * noise(self.left - 1) / selection.COMMITTEE_SD
+        """The committee noise drawn once for a season, which is only there
+        before the committee has ranked anyone: after that every week has its
+        own. ``base`` is the setting without a poll."""
+        return base if self.week is None else 0.0
 
     def title_sd(self, base: float) -> float:
-        """What a title game adds to a team's noise, on top of ``sd()``."""
+        """What a title game adds to a team's noise. ``base`` scales it, so a
+        caller that switched the committee noise off keeps it off."""
         if self.week is None or self.final or selection.COMMITTEE_SD <= 0:
             return 0.0
         return base * selection.TITLE_GAME_SD / selection.COMMITTEE_SD
@@ -129,6 +188,13 @@ def seen_week(state) -> int:
         return (min(pending) if pending else state.current_week()) - 1
     titles = [g for g in state.games if g["is_ccg"]]
     return cut if titles and all(g["status"] != 0 for g in titles) else cut - 1
+
+
+def ranked_against(state, poll: dict, through: int) -> frozenset:
+    """The games through ``through`` whose loser the committee ranked above
+    the winner anyway, as (winner, loser) schools. ``poll`` is by school."""
+    return frozenset((w, l) for w, l in selection.head_to_head_pairs(
+        state, through_week=through) if w in poll and l in poll and poll[l] < poll[w])
 
 
 def for_state(state) -> Lean:
@@ -164,17 +230,21 @@ def for_state(state) -> Lean:
                        left=max(0, cut + 1 - week),
                        poll={i: r for i, r in polls[week].items() if names.get(i) in idx},
                        final=week > cut,
-                       rated={idx[s]: v for s, v in ratings.items() if s in idx})
+                       rated={idx[s]: v for s, v in ratings.items() if s in idx},
+                       kept=ranked_against(state, poll, week - 1))
     state._lean = (key, out)
     return out
 
 
 # Measurement
 
-LAMS = [round(float(x), 2) for x in np.arange(0.0, 1.21, 0.1)]
-SDS = (0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.10, 0.12)
-TITLE_SDS = (0.0, 0.03, 0.06, 0.08, 0.10, 0.12, 0.15)
 CUTS = (4, 8, 12, 16, 25)       # places whose odds the noise is scored on
+TITLE_SDS = (0.0, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.12)
+# How the simulation read the committee's ranking before the weekly update, kept
+# to score against: a share of the gap by rankings to go, on a fresh rating,
+# with this much noise on every team.
+OLD_SHARE = (1.0, 0.9, 0.8, 0.8, 0.7, 0.6)
+OLD_SD = (0.0, 0.06, 0.07, 0.08, 0.08, 0.10)
 
 
 def _season(year: int):
@@ -192,182 +262,226 @@ def _season(year: int):
     return state, polls, rated
 
 
-def _places_off(order: list, poll: dict) -> tuple[float, int]:
+class _Run:
+    """One committee ranking and the ones after it, up to the last before the
+    title games, laid out once for every setting tried."""
+
+    def __init__(self, year, state, polls, rated, a, weeks):
+        self.year, self.state, self.polls, self.rated, self.a = year, state, polls, rated, a
+        names = {t.idx: t.school for t in state.teams}
+        self.boosted = selection.rank_teams(state, rated[a], through_week=a - 1).ratings
+        g = gaps(self.boosted, polls[a])
+        self.base = {t: v + g.get(t, 0.0) for t, v in rated[a].items()}
+        self.kept = ranked_against(state, polls[a], a - 1)
+        self.steps = []
+        prev = a
+        for w in weeks:
+            played = [(names[x], names[y]) for x, y in results(state.games, prev, w - 1)]
+            self.steps.append((prev, w, played))
+            prev = w
+
+    def chain(self, k, keep, take, sd, rng=None):
+        """The ranking ``k`` rankings on, as an order."""
+        base, ranked = self.base, set(self.polls[self.a])
+        for prev, w, played in self.steps[:k]:
+            base = update(base, self.rated[prev], self.rated[w], kinds(played, ranked),
+                          rng, keep, take, sd)
+            order = selection.rank_teams(self.state, base, through_week=w - 1,
+                                         kept=self.kept).order
+            ranked = set(order[:DEPTH])
+        return order
+
+    def carry(self, k, rng=None):
+        w = self.steps[k - 1][1]
+        g = gaps(self.boosted, self.polls[self.a])
+        vals = {t: v + OLD_SHARE[min(k, 5)] * g.get(t, 0.0) for t, v in self.rated[w].items()}
+        return selection.rank_teams(self.state, vals, rng=rng, committee_sd=OLD_SD[min(k, 5)],
+                                    through_week=w - 1).order
+
+    def target(self, k):
+        return self.polls[self.steps[k - 1][1]]
+
+
+def _runs(years, horizon=4):
+    out = []
+    for year in years:
+        state, polls, rated = _season(year)
+        regular = sorted(polls)[:-1]     # the last ranking is its own case
+        for i, a in enumerate(regular[:-1]):
+            out.append(_Run(year, state, polls, rated, a, regular[i + 1:i + 1 + horizon]))
+        print(f"{year}: {len(polls)} polls", flush=True)
+    return out
+
+
+def _off(order, poll) -> float:
     place = {t: i + 1 for i, t in enumerate(order)}
-    teams = [t for t in poll if t in place]
-    top = {t for t in teams if poll[t] <= 12}
-    return (float(np.mean([abs(place[t] - poll[t]) for t in teams])),
-            len(top & set(order[:12])))
+    return float(np.mean([abs(place.get(t, 99) - r) for t, r in poll.items()]))
 
 
-def _log_loss(state, vals: dict, through: int, poll: dict, sd: float,
-              draws: int, rng, title=(), title_sd: float = 0.0) -> float:
-    """How well the odds of finishing inside each cut line come out with
-    that much committee noise, as a log loss over the teams near the lines.
-    The teams in ``title`` get ``title_sd`` more."""
-    names = sorted(vals, key=lambda t: -vals[t])[:60]
+def _loss(orders, poll, names) -> float:
+    """Log loss of the odds of finishing inside each cut line, over ``names``."""
     col = {t: j for j, t in enumerate(names)}
     hit = np.zeros((len(CUTS), len(names)))
-    for _ in range(draws):
-        if title:
-            noisy = {t: v + sd * rng.normal()
-                     + (title_sd * rng.normal() if t in title else 0.0)
-                     for t, v in vals.items()}
-            order = selection.rank_teams(state, noisy, through_week=through).order
-        else:
-            order = selection.rank_teams(state, vals, rng=rng, committee_sd=sd,
-                                         through_week=through).order
+    for order in orders:
         for c, cut in enumerate(CUTS):
             for t in order[:cut]:
                 if t in col:
                     hit[c, col[t]] += 1
-    p = np.clip(hit / draws, 0.5 / draws, 1 - 0.5 / draws)
-    loss = 0.0
-    for c, cut in enumerate(CUTS):
-        for t, j in col.items():
-            inside = poll.get(t, DEPTH + 1) <= cut
-            loss -= np.log(p[c, j] if inside else 1 - p[c, j])
-    return float(loss)
+    n = len(orders)
+    p = np.clip(hit / n, 0.5 / n, 1 - 0.5 / n)
+    return float(-sum(np.log(p[c, j] if poll.get(t, DEPTH + 1) <= cut else 1 - p[c, j])
+                      for c, cut in enumerate(CUTS) for t, j in col.items()))
 
 
-def measure(years: list[int], draws: int = 60) -> None:
+def _swaps(runs, orders_of) -> tuple[float, float, float, float]:
+    """How often two teams that both won, or had no game, swap places from a
+    ranking to the next: neighbours, two or three apart, four or more; and
+    how often one of them drops three places or more."""
+    flip, pairs, down = collections.Counter(), collections.Counter(), []
+    for r in runs:
+        pa = r.polls[r.a]
+        kind = kinds(r.steps[0][2], set(pa))
+        quiet = [t for t in pa if kind.get(t, QUIET) == QUIET]
+        for order in orders_of(r):
+            place = {t: i + 1 for i, t in enumerate(order)}
+            for x, y in itertools.combinations(quiet, 2):
+                d = abs(pa[x] - pa[y])
+                b = 1 if d == 1 else (2 if d <= 3 else 4)
+                pairs[b] += 1
+                flip[b] += (pa[x] - pa[y]) * (place.get(x, 99) - place.get(y, 99)) < 0
+            down += [place.get(t, 99) - pa[t] >= 3 for t in quiet]
+    return (flip[1] / pairs[1], flip[2] / pairs[2], flip[4] / pairs[4], float(np.mean(down)))
+
+
+def measure(years: list[int], draws: int = 40) -> None:
     rng = np.random.default_rng(1)
-    off = {}        # (year, earlier week, later week) -> {share: (places off, top 12)}
-    cases = {}      # the same key -> what the noise step needs
-    for year in years:
-        state, polls, rated = _season(year)
-        weeks = sorted(polls)
-        last = weeks[-1]
-        boosted = {w: selection.rank_teams(state, rated[w], through_week=w - 1).ratings
-                   for w in weeks}
-        for a in weeks[:-1]:
-            g = gaps(boosted[a], polls[a])
-            for b in weeks:
-                if b <= a:
-                    continue
-                res = {}
-                for lam in LAMS:
-                    moved = {t: v + lam * g.get(t, 0.0) for t, v in rated[b].items()}
-                    res[lam] = _places_off(
-                        selection.rank_teams(state, moved, through_week=b - 1).order,
-                        polls[b])
-                off[(year, a, b)] = res
-                cases[(year, a, b)] = (state, g, rated[b], b - 1, polls[b], b == last)
-        print(f"{year}: {len(weeks)} polls", flush=True)
+    runs = _runs(years)
+    keep, take, sd = selection.KEEP, takes(), step_sds()
+    ks = [k for k in (1, 2, 3, 4) if any(len(r.steps) >= k for r in runs)]
 
-    steps = sorted({b - a for _, a, b in off})
-    best = {}
-    print("\nPlaces off the committee's later ranking, by polls between the two")
-    print("polls  pairs  model alone  with gap  share  seasons better/worse   "
-          "top 12 alone  with   to the last poll only")
-    for k in steps:
-        keys = [key for key in off if key[2] - key[1] == k]
-        seasons = sorted({key[0] for key in keys})
-        if len(seasons) < 4:
-            continue
-        alone, carried, picks, hit0, hit1 = [], [], [], [], []
-        for y in seasons:
-            rest = [key for key in keys if key[0] != y]
-            lam = min(LAMS, key=lambda v: np.mean([off[key][v][0] for key in rest]))
-            mine = [key for key in keys if key[0] == y]
-            picks.append(lam)
-            alone.append(np.mean([off[key][0.0][0] for key in mine]))
-            carried.append(np.mean([off[key][lam][0] for key in mine]))
-            hit0.append(np.mean([off[key][0.0][1] for key in mine]))
-            hit1.append(np.mean([off[key][lam][1] for key in mine]))
-        best[k] = min(LAMS, key=lambda v: np.mean([off[key][v][0] for key in keys]))
-        better = sum(c < a - 1e-9 for a, c in zip(alone, carried))
-        worse = sum(c > a + 1e-9 for a, c in zip(alone, carried))
-        final = [key for key in keys if cases[key][5]]
-        to_last = min(LAMS, key=lambda v: np.mean([off[key][v][0] for key in final]))
-        print(f"{k:>5} {len(keys):>6} {np.mean(alone):>12.2f} {np.mean(carried):>9.2f} "
-              f"{best[k]:>6.1f} {better:>10}/{worse:<10} {np.mean(hit0):>10.2f} "
-              f"{np.mean(hit1):>6.2f} {to_last:>12.1f}")
+    def places(params):
+        kp, tk = params[0], params[1:]
+        return {(i, k): _off(r.chain(k, kp, tk, sd), r.target(k))
+                for i, r in enumerate(runs) for k in ks if len(r.steps) >= k}
 
-    print("\nCommittee noise that scores best once the gap is carried "
-          "(log loss per pair of polls)")
-    print("polls  " + "  ".join(f"{sd:.2f}" for sd in SDS) + "   best  held out")
-    for k in sorted(best):
-        keys = [key for key in cases if key[2] - key[1] == k]
-        loss = {}
-        for key in keys:
-            state, g, vals, through, poll, _ = cases[key]
-            moved = {t: v + best[k] * g.get(t, 0.0) for t, v in vals.items()}
-            loss[key] = [_log_loss(state, moved, through, poll, sd, draws, rng)
-                         for sd in SDS]
-        total = np.mean([loss[key] for key in keys], axis=0)
-        held = []
-        for y in sorted({key[0] for key in keys}):
-            rest = np.mean([loss[key] for key in keys if key[0] != y], axis=0)
-            held.append(SDS[int(np.argmin(rest))])
-        print(f"{k:>5}  " + "  ".join(f"{v:.1f}" for v in total)
-              + f"   {SDS[int(np.argmin(total))]:.2f}  {np.mean(held):.3f}", flush=True)
+    def mean_over_k(tab, keys):
+        return float(np.mean([np.mean([tab[x] for x in keys if x[1] == k]) for k in ks
+                              if any(x[1] == k for x in keys)]))
 
-    keys = [key for key in cases if cases[key][5] and key[2] - key[1] == 1]
-    total = np.mean([[_log_loss(c[0], c[2], c[3], c[4], sd, draws, rng) for sd in SDS]
-                     for c in (cases[key] for key in keys)], axis=0)
-    print(" none  " + "  ".join(f"{v:.1f}" for v in total)
-          + f"   {SDS[int(np.argmin(total))]:.2f}   (the last ranking, no gap carried)")
+    grid = list(itertools.product((0.85, 0.9, 0.95, 1.0), (0.2, 0.3, 0.4, 0.5),
+                                  (0.5, 0.75, 1.0), (1.0, 1.1, 1.2, 1.3)))
+    tabs = {p: places(p) for p in grid}
+    carry = {(i, k): _off(r.carry(k), r.target(k))
+             for i, r in enumerate(runs) for k in ks if len(r.steps) >= k}
+    keys = sorted(carry)
+    now = (keep, *take)
+    print("\nPlaces off the committee's later ranking, rankings on")
+    print("                      " + "  ".join(f"{k:>5}" for k in ks) + "   all")
+    for name, tab in (("old carry", carry), ("weekly update", tabs.get(now) or places(now))):
+        print(f"   {name:18s} " + "  ".join(
+            f"{np.mean([tab[x] for x in keys if x[1] == k]):5.2f}" for k in ks)
+            + f"  {mean_over_k(tab, keys):5.2f}")
+    best = min(grid, key=lambda p: mean_over_k(tabs[p], keys))
+    held, picks = [], []
+    for y in sorted({r.year for r in runs}):
+        rest = [x for x in keys if runs[x[0]].year != y]
+        mine = [x for x in keys if runs[x[0]].year == y]
+        pick = min(grid, key=lambda p: mean_over_k(tabs[p], rest))
+        picks.append(pick)
+        held.append((mean_over_k(tabs[pick], mine), mean_over_k(carry, mine)))
+    print(f"   best KEEP, TAKE_QUIET, TAKE_RANKED_WIN, TAKE_LOSS {best}; picked on the "
+          f"other seasons {np.mean([h[0] for h in held]):.3f} against "
+          f"{np.mean([h[1] for h in held]):.3f}, better in "
+          f"{sum(a < b for a, b in held)} of {len(held)}; most picked "
+          f"{collections.Counter(picks).most_common(1)[0][0]}", flush=True)
+
+    print("\nNoise, log loss on the odds of finishing inside each cut line")
+    sqs, sms = (0.0, 0.01, 0.02, 0.03, 0.04), (0.04, 0.06, 0.08, 0.10)
+    loss = collections.defaultdict(dict)
+    old = {}
+    for i, r in enumerate(runs):
+        for k in ks:
+            if len(r.steps) < k:
+                continue
+            names = r.chain(k, keep, take, (0.0, 0.0, 0.0))[:60]
+            for sq, sm in itertools.product(sqs, sms):
+                loss[(sq, sm)][(i, k)] = _loss(
+                    [r.chain(k, keep, take, (sq, sm, sm), rng) for _ in range(draws)],
+                    r.target(k), names)
+            old[(i, k)] = _loss([r.carry(k, rng) for _ in range(draws)], r.target(k), names)
+    print("   rankings on      " + "  ".join(f"{k:>6}" for k in ks))
+    print("   old carry        " + "  ".join(
+        f"{np.mean([old[x] for x in keys if x[1] == k]):6.1f}" for k in ks))
+    for sq, sm in itertools.product(sqs, sms):
+        mark = "  <- now" if (sq, sm) == (sd[0], sd[1]) else ""
+        print(f"   {sq:.2f} {sm:.2f}        " + "  ".join(
+            f"{np.mean([loss[(sq, sm)][x] for x in keys if x[1] == k]):6.1f}" for k in ks) + mark)
+
+    print("\nTwo teams that both won, swapping places from one ranking to the next")
+    print("                     neighbours  2-3 apart  4+ apart  dropped 3+")
+    one = [r for r in runs if r.steps]
+    for name, fn in (("committee", lambda r: [sorted(r.target(1), key=r.target(1).get)]),
+                     ("old carry", lambda r: [r.carry(1, rng) for _ in range(8)]),
+                     ("weekly update", lambda r: [r.chain(1, keep, take, sd, rng)
+                                                  for _ in range(8)])):
+        a, b, c, d = _swaps(one, fn)
+        print(f"   {name:16s} {a:10.1%} {b:10.1%} {c:9.1%} {d:11.1%}", flush=True)
     measure_last(years, draws, rng)
 
 
 def measure_last(years: list[int], draws: int, rng) -> None:
     """The step into the last ranking, where only the title games are played:
-    holding every other team where the committee had it, against carrying
-    the gap as in any other week, and against the committee's ranking left
-    as it was. Then the noise on selection day, from one ranking out and
-    from two: the teams in no title game with the noise of one ranking fewer
-    and the teams in one with ``TITLE_GAME_SD`` more, against ``LEAN_SD`` on
-    every team alike. Seasons whose title games the data does not mark are
-    left out."""
-    same, carry, hold, split, alike, years_in = [], [], [], [], [], []
+    every team in no title game held where the committee had it, against the
+    committee's ranking left as it was. Then the noise for a title game team,
+    from one ranking out and from two, the week before chained as usual.
+    Seasons whose title games the data does not mark are left out."""
+    same, hold, split, years_in = [], [], [], []
     for year in years:
         state, polls, rated = _season(year)
         weeks = sorted(polls)
+        if len(weeks) < 3:
+            continue
         a, b = weeks[-2], weeks[-1]
         played = {t for pair in selection.title_game_pairs(state, b - 1) for t in pair}
-        if not played or len(weeks) < 3:
+        if not played:
             continue
         years_in.append(year)
-        then, final = rated[a], rated[b]
-        g = gaps(selection.rank_teams(state, then, through_week=a - 1).ratings, polls[a])
         same.append(float(np.mean([abs(polls[a].get(t, DEPTH + 1) - r)
                                    for t, r in polls[b].items()])))
-        usual = {t: v + share(1) * g.get(t, 0.0) for t, v in final.items()}
-        held = {t: (final[t] if t in played else then[t]) + g.get(t, 0.0) for t in final}
-        for vals, out in ((usual, carry), (held, hold)):
-            out.append(_places_off(
-                selection.rank_teams(state, vals, through_week=b - 1).order, polls[b])[0])
-        # Two rankings out: the gap from the one before, carried as usual.
-        a2 = weeks[-3]
-        g2 = gaps(selection.rank_teams(state, rated[a2], through_week=a2 - 1).ratings,
-                  polls[a2])
-        two = {t: v + share(2) * g2.get(t, 0.0) for t, v in final.items()}
-        split.append([_log_loss(state, held, b - 1, polls[b], noise(0), draws, rng,
-                                played, s)
-                      + _log_loss(state, two, b - 1, polls[b], noise(1), draws, rng,
-                                  played, s)
-                      for s in TITLE_SDS])
-        alike.append(_log_loss(state, held, b - 1, polls[b], noise(1), draws, rng)
-                     + _log_loss(state, two, b - 1, polls[b], noise(2), draws, rng))
+        loss_by_sd = []
+        for sd in TITLE_SDS:
+            total = 0.0
+            for start in (a, weeks[-3]):
+                run = _Run(year, state, polls, rated, start, [a] if start != a else [])
+                orders = []
+                for _ in range(draws):
+                    base = run.base
+                    if run.steps:
+                        base = update(base, rated[start], rated[a],
+                                      kinds(run.steps[0][2], set(polls[start])), rng)
+                    vals = {t: base.get(t, v) + ((v - rated[a].get(t, v))
+                                                 + sd * rng.normal() if t in played else 0.0)
+                            for t, v in rated[b].items()}
+                    orders.append(selection.rank_teams(state, vals, through_week=b - 1,
+                                                       kept=run.kept).order)
+                if start == a and sd == TITLE_SDS[0]:
+                    hold.append(_off(orders[0], polls[b]))
+                names = orders[0][:60]
+                total += _loss(orders, polls[b], names)
+            loss_by_sd.append(total)
+        split.append(loss_by_sd)
     print(f"\nInto the last ranking, places off it ({len(same)} seasons with title games marked)")
     print(f"   the ranking before it, left as it was   {np.mean(same):.2f}")
-    print(f"   the gap carried as in any other week    {np.mean(carry):.2f}")
     print(f"   teams without a title game held         {np.mean(hold):.2f}")
     total = np.sum(split, axis=0)
     held_out = [TITLE_SDS[int(np.argmin(np.sum([r for y, r in zip(years_in, split)
                                                  if y != out], axis=0)))]
                 for out in years_in]
-    print("Selection day noise, log loss from one ranking out and two")
-    print(f"   LEAN_SD on every team alike             {np.sum(alike):.1f}")
+    print("Title game noise, log loss from one ranking out and two")
     print("   title game noise " + "  ".join(f"{s:.2f}" for s in TITLE_SDS))
     print("   loss             " + "  ".join(f"{v:5.1f}" for v in total)
           + f"   best {TITLE_SDS[int(np.argmin(total))]:.2f}, "
           f"picked on the other seasons {np.mean(held_out):.3f}")
-    better = sum(1 for r, a_ in zip(split, alike)
-                 if r[TITLE_SDS.index(selection.TITLE_GAME_SD)] < a_)
-    print(f"   seasons better at {selection.TITLE_GAME_SD:.2f} than alike   "
-          f"{better} of {len(split)}")
 
 
 def main(argv=None) -> int:
@@ -376,9 +490,9 @@ def main(argv=None) -> int:
     # 2020 is left out: a shortened season the model ranks 8.8 places off.
     ap.add_argument("--years", type=int, nargs="+",
                     default=[y for y in range(2014, 2026) if y != 2020])
-    ap.add_argument("--draws", type=int, default=60)
+    ap.add_argument("--draws", type=int, default=40)
     ap.add_argument("--last", action="store_true",
-                    help="only the step into the last ranking and selection day noise")
+                    help="only the step into the last ranking")
     args = ap.parse_args(argv)
     if args.last:
         measure_last(args.years, args.draws, np.random.default_rng(1))

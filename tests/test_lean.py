@@ -1,6 +1,7 @@
 """The committee's ranking, carried into the simulation."""
 
 import dataclasses
+import itertools
 
 import numpy as np
 
@@ -64,34 +65,101 @@ def test_a_ranking_made_after_games_the_season_has_not_seen_is_passed_over(midse
     assert lean.for_state(both).week == week
 
 
-def test_less_of_a_gap_is_carried_the_more_polls_are_left():
-    shares = [lean.share(k) for k in range(8)]
-    assert shares[0] == 1.0
-    assert all(a >= b for a, b in zip(shares, shares[1:]))
-    assert shares[-1] == shares[-2] > 0       # past the table it holds
-    known = lean.Lean(week=11, gap={3: 0.2}, left=2)
-    assert np.isclose(known.carried()[3], 0.2 * lean.share(2))
-    assert np.isclose(known.carried(0)[3], 0.2)
+def test_a_week_moves_a_team_by_what_kind_of_week_it_had():
+    # A, B and C are each 0.1 below where the committee had them, and the
+    # week's games moved each one's rating by 0.2.
+    base = {"A": 1.1, "B": 1.1, "C": 1.1}
+    before = {"A": 1.0, "B": 1.0, "C": 1.0}
+    after = {"A": 1.2, "B": 1.2, "C": 1.2}
+    kind = {"B": lean.RANKED_WIN, "C": lean.LOSS}
+    got = lean.update(base, before, after, kind)
+    kept = 1.0 + selection.KEEP * 0.1
+    assert np.isclose(got["A"], kept + selection.TAKE_QUIET * 0.2)
+    assert np.isclose(got["B"], kept + selection.TAKE_RANKED_WIN * 0.2)
+    assert np.isclose(got["C"], kept + selection.TAKE_LOSS * 0.2)
+    # a team with nothing to go on keeps the model's rating
+    assert np.isclose(lean.update({}, {}, {"D": 0.5}, {})["D"], 0.5)
 
 
-def test_noise_switched_off_stays_off():
+def test_a_loss_counts_before_a_win_over_a_ranked_team():
+    played = [("A", "B"), ("C", "A"), ("D", "E"), ("F", "G")]
+    got = lean.kinds(played, ranked={"B", "G"})
+    assert got["A"] == lean.LOSS            # beat a ranked team, then lost
+    assert got["B"] == lean.LOSS
+    assert got["F"] == lean.RANKED_WIN
+    assert got.get("D", lean.QUIET) == lean.QUIET
+    assert got.get("Z", lean.QUIET) == lean.QUIET   # no game
+
+
+def test_noise_switched_off_stays_off(midseason):
     known = lean.Lean(week=11, gap={}, left=3)
-    assert known.sd(0.0) == 0.0 and known.title_sd(0.0) == 0.0
+    assert known.sd(0.05) == 0.0            # every week has its own instead
+    assert known.title_sd(0.0) == 0.0
     assert lean.Lean().sd(0.05) == 0.05     # no ranking, no change
     assert lean.Lean().title_sd(0.05) == 0.0
+    quiet = dataclasses.replace(midseason, params=dataclasses.replace(
+        midseason.params, committee_sd=0.0))
+    assert not quiet.kernel_inputs().step_sd.any()
 
 
-def test_the_last_ranking_moves_only_the_title_game_teams():
-    # Its noise is that of one ranking fewer for everyone else, and a title
-    # game adds its own.
-    base = selection.COMMITTEE_SD
-    for left in (1, 2, 3):
-        known = lean.Lean(week=11, gap={}, left=left)
-        assert np.isclose(known.sd(base), lean.noise(left - 1))
-        assert np.isclose(known.title_sd(base), selection.TITLE_GAME_SD)
-    assert lean.Lean(week=11, gap={}, left=1).sd(base) == 0.0
+def test_the_ranking_moves_once_a_week_until_the_title_games():
+    assert lean.Lean(week=11, gap={}, left=4).weeks() == [11, 12, 13]
+    assert lean.Lean(week=13, gap={}, left=2).weeks() == [13]
+    held = lean.Lean(week=14, gap={}, left=1)
+    assert held.holds and held.chained and held.weeks() == []
     final = lean.Lean(week=15, gap={}, left=0, final=True)
-    assert final.sd(base) == 0.0 and final.title_sd(base) == 0.0
+    assert not final.chained and final.weeks() == []
+    assert not lean.Lean().chained
+
+
+def test_a_game_the_committee_ranked_against_is_not_swapped_again(midseason):
+    week = midseason.current_week()
+    names = {t.idx: t.school for t in midseason.teams}
+    # A game already played, ranked the way round its result is not.
+    g = next(g for g in midseason.games if g["status"] != 0 and not g["is_ccg"]
+             and g["week"] < week and midseason.teams[g["home_idx"]].is_fbs
+             and midseason.teams[g["away_idx"]].is_fbs)
+    won, lost = ((g["home_idx"], g["away_idx"]) if g["status"] == 1
+                 else (g["away_idx"], g["home_idx"]))
+    order = [i for i in model_order(midseason, week - 1) if i not in (won, lost)][:23]
+    poll = {i: k + 1 for k, i in enumerate(order[:10] + [lost, won] + order[10:])}
+    known = lean.for_state(with_poll(midseason, week, poll))
+    assert (names[won], names[lost]) in known.kept
+    vals = {names[i]: 30.0 - r for i, r in poll.items()}
+    plain = selection.rank_teams(midseason, vals, through_week=week - 1).order
+    kept = selection.rank_teams(midseason, vals, through_week=week - 1,
+                                kept=known.kept).order
+    assert plain.index(names[won]) < plain.index(names[lost])
+    assert kept.index(names[lost]) < kept.index(names[won])
+
+
+def test_teams_that_keep_winning_keep_their_order(midseason):
+    # The committee's ranking is the model's with one team moved up. In the
+    # simulated ranking after the next week's games, two teams that both won
+    # without beating a ranked team almost never swap from four or more
+    # places apart, and hardly ever drop three places.
+    from cfbroot.sim.sample import sample_season, weekly_systems
+    week = midseason.current_week()
+    _, poll = promoted(midseason, week - 1)
+    state = with_poll(midseason, week, poll)
+    ki = state.kernel_inputs()
+    weekly = weekly_systems(state, ki)
+    far = pairs = drops = quiet_n = 0
+    for seed in range(12):
+        one = sample_season(state, seed=seed, ki=ki, weekly=weekly)
+        res = [(g["home"], g["away"]) if g["home_points"] > g["away_points"]
+               else (g["away"], g["home"]) for g in one["games"] if g["week"] == week]
+        kind = lean.kinds(res, set(poll))
+        quiet = [i for i in poll if kind.get(i, lean.QUIET) == lean.QUIET]
+        after = {i: k + 1 for k, i in enumerate(one["polls"][str(week)])}
+        for x, y in itertools.combinations(quiet, 2):
+            if abs(poll[x] - poll[y]) >= 4:
+                pairs += 1
+                far += (poll[x] - poll[y]) * (after.get(x, 26) - after.get(y, 26)) < 0
+        drops += sum(after.get(i, 26) - poll[i] >= 3 for i in quiet)
+        quiet_n += len(quiet)
+    assert pairs and far / pairs < 0.02
+    assert drops / quiet_n < 0.05
 
 
 def test_in_title_game_week_only_the_title_game_teams_move(midseason):
@@ -146,7 +214,8 @@ def test_the_simulation_follows_the_committee(midseason):
     poll = {i: k + 1 for k, i in enumerate([team] + [i for i in order[:25] if i != team][:24])}
     state = with_poll(midseason, week, poll)
     ki = state.kernel_inputs()
-    assert ki.lean[team] > 0 and midseason.kernel_inputs().lean.any() == False  # noqa: E712
+    assert ki.chain_on and ki.chain_base[team] > ki.chain_r0[team]
+    assert not midseason.kernel_inputs().chain_on
     cfg = SimConfig(n_sims=3000, batch_size=3000, seed=5)
     col = {int(i): j for j, i in enumerate(np.flatnonzero(ki.is_fbs))}[team]
     liked = run_league(state, cfg).team_counts[col, PLAYOFF]

@@ -68,7 +68,7 @@ def simulator_rating(state):
                         mp.correction_abs, mp.correction_passes, m.gh_t,
                         m.gh_logw, m.tg_ptr, m.tg_ref, m.tg_home, r0, r1, c0, c1,
                         np.zeros(n), np.zeros((n, m.gh_t.size)), np.zeros(n, np.uint8),
-                        vec, wts)
+                        vec, wts, True)
     from cfbroot.config import CCG_LOSS_SHARE
 
     def rated(k):

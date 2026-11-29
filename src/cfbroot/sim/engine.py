@@ -156,6 +156,7 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
     p = state.params
     mp = state.massey
     m = ki.massey
+    wk = ki.weekly
 
     fmt = playoff_format(state.year)
     bid_rule = kernels.BIDS_2026 if fmt.bids == "2026" else kernels.BIDS_CHAMPIONS
@@ -223,7 +224,13 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
             mp.gof_k, mp.gof_c, mp.gof_q, mp.mov_weight, mp.mov_flat,
             mp.prior_sd, mp.prior_games, p.fit_tol, p.fit_max_iter,
             mp.correction_abs, mp.correction_passes,
-            ki.committee_sd, ki.title_sd, ki.lean, ki.hold, ki.held,
+            ki.committee_sd, ki.title_sd, ki.lean,
+            ki.chain_on, len(ki.chain_lo) if ki.chain_on else 0, ki.chain_lo,
+            ki.chain_hi, ki.g_week, ki.chain_base, ki.chain_r0, ki.chain_ranked,
+            ki.keep, ki.take, ki.step_sd,
+            wk.nn, wk.node, wk.in_fit, wk.hn, wk.an, wk.nx, wk.xh, wk.xa,
+            wk.xhome, wk.xg, wk.xwon, wk.minv, wk.start, wk.prior, wk.prec,
+            ki.h2h_skip,
             p.title_jump_margin,
             p.worst_loss_boost, p.worst_loss_scale,
             p.best_win_boost, p.best_win_scale, ki.h2h_depth,

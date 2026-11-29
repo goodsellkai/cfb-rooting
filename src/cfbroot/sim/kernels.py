@@ -424,7 +424,12 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                    total_base, total_slope, total_sd,
                    gof_k, gof_c, gof_q, mov_w, mov_flat,
                    prior_sd, prior_games, fit_tol, fit_max_iter,
-                   corr_sd, corr_passes, committee_sd, title_sd, lean, hold, held,
+                   corr_sd, corr_passes, committee_sd, title_sd, lean,
+                   chain_on, chain_n, chain_lo, chain_hi, g_week,
+                   chain_base, chain_r0, chain_ranked, keep, take, step_sd,
+                   wk_nn, wk_node, wk_in_fit, wk_hn, wk_an, wk_nx, wk_xh, wk_xa,
+                   wk_xhome, wk_xg, wk_xwon, wk_minv, wk_start, wk_prior, wk_prec,
+                   h2h_skip,
                    jump_margin,
                    worst_loss, worst_loss_scale, best_win, best_win_scale,
                    h2h_depth,
@@ -496,6 +501,19 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
         reseed = np.zeros(field, dtype=np.int32)
         reached = np.zeros(field, dtype=np.uint8)
         picked = np.zeros(n_teams, dtype=np.uint8)
+        # The committee's ranking, moved a week at a time, and the weekly fits.
+        base = np.zeros(n_teams, dtype=np.float64)
+        rprev = np.zeros(n_teams, dtype=np.float64)
+        rnow = np.zeros(n_teams, dtype=np.float64)
+        kind = np.zeros(n_teams, dtype=np.int8)
+        top25 = np.zeros(n_teams, dtype=np.uint8)
+        w_n1 = wk_minv.shape[1]
+        rw = np.zeros(w_n1, dtype=np.float64)
+        cw = np.zeros(w_n1, dtype=np.float64)
+        wwork = np.zeros(w_n1, dtype=np.float64)
+        wll = np.zeros((w_n1, m_gh_t.shape[0]), dtype=np.float64)
+        wneed = np.zeros(w_n1, dtype=np.uint8)
+        wvec, wwts = _fit_work(w_n1 - 1, n_g, wk_xh.shape[1], n_conf)
 
         for s in range(lo, hi):
             # 0. Rating draw. A team's true strength is its published rating
@@ -642,11 +660,6 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
             # fits, one with the title games and the one above without. A
             # title game loser takes the one without, moved a quarter of the
             # way toward the one with (CCG_LOSS_SHARE), and only ever down.
-            # Then what the committee's last ranking says of the team, and a
-            # nudge that stands in for the committee's own variability, with
-            # more of it for a team in a title game. In championship week a
-            # team in no title game is not ranked again, so it keeps the
-            # rating it was last ranked on.
             _selection_rating(n_g, m_in_fit, m_hn, m_an, g_at_home, gval,
                               hpts, apts, m_xh, m_xa, m_xhome, m_xg, m_xwon,
                               cc_h, cc_a, cc_home, cc_g, cc_won, n_cc, cc_of,
@@ -654,20 +667,110 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                               n_nodes, m_n_fbs, prior_sd, prior_games,
                               fit_tol, fit_max_iter, corr_sd, corr_passes,
                               m_gh_t, m_gh_logw, m_tg_ptr, m_tg_ref, m_tg_home,
-                              r0, r1, c0, c1, cwork, ll, need, fvec, fwts)
-            for j in range(n_fbs):
-                t = fbs_idx[j]
-                k = m_node[t]
-                v = c0[k] + CCG_LOSS_SHARE * min(0.0, c1[k] - c0[k]) if loser[k] else c1[k]
-                if hold and in_ccg[t] == 0:
-                    v = held[t]
-                v += lean[t]
-                if committee_sd > 0.0:
-                    v += committee_sd * np.random.normal(0.0, 1.0)
-                if title_sd > 0.0 and in_ccg[t] == 1:
-                    v += title_sd * np.random.normal(0.0, 1.0)
-                final[t] = v
-                sortkey[j] = -v
+                              r0, r1, c0, c1, cwork, ll, need, fvec, fwts, chain_on)
+            if chain_on:
+                # Once the committee has ranked the teams, each of its
+                # rankings after is the one before moved by that week's
+                # results, as lean.update() does it: a team keeps most of
+                # its gap and takes a share of its rating change, by what
+                # kind of week it had, with that kind's noise. The model's
+                # rating for the last week before the title games is the
+                # one without them; the weeks before it are fitted here.
+                for j in range(n_fbs):
+                    t = fbs_idx[j]
+                    base[t] = chain_base[t]
+                    rprev[t] = chain_r0[t]
+                    top25[t] = chain_ranked[t]
+                for st in range(chain_n):
+                    if st < chain_n - 1:
+                        nn = wk_nn[st]
+                        nx = wk_nx[st]
+                        for k in range(nn + 1):
+                            rw[k] = wk_start[st, k]
+                        _fit(n_g, wk_in_fit[st], wk_hn[st], wk_an[st], g_at_home, gval,
+                             wk_xh[st, :nx], wk_xa[st, :nx], wk_xhome[st, :nx],
+                             wk_xg[st, :nx], cc_h, cc_a, cc_home, cc_g, 0,
+                             wk_minv[st], wk_prior[st], wk_prec[st], nn, fit_tol,
+                             fit_max_iter, rw, wk_start[st], wvec, wwts)
+                        for k in range(nn):
+                            wneed[k] = 1 if k < m_n_fbs else 0
+                        _correct(n_g, wk_in_fit[st], wk_hn[st], wk_an[st], g_at_home,
+                                 hpts, apts, wk_xh[st, :nx], wk_xa[st, :nx],
+                                 wk_xhome[st, :nx], wk_xwon[st, :nx],
+                                 cc_h, cc_a, cc_home, cc_won, 0, False,
+                                 nn, rw, rw[nn], corr_sd, corr_passes, m_gh_t, m_gh_logw,
+                                 wneed, wwork, cw, wll)
+                        for j in range(n_fbs):
+                            t = fbs_idx[j]
+                            rnow[t] = cw[wk_node[st, t]]
+                    else:
+                        for j in range(n_fbs):
+                            t = fbs_idx[j]
+                            rnow[t] = c0[m_node[t]]
+                    # The week: a loss, else a win over a ranked team, else quiet.
+                    for t in range(n_teams):
+                        kind[t] = 0
+                    for i in range(n_g):
+                        if g_week[i] < chain_lo[st] or g_week[i] > chain_hi[st]:
+                            continue
+                        kind[g_away[i] if winner[i] == 1 else g_home[i]] = 2
+                    for i in range(n_g):
+                        if g_week[i] < chain_lo[st] or g_week[i] > chain_hi[st]:
+                            continue
+                        if winner[i] == 1:
+                            w = g_home[i]
+                            l = g_away[i]
+                        else:
+                            w = g_away[i]
+                            l = g_home[i]
+                        if kind[w] != 2 and top25[l] == 1:
+                            kind[w] = 1
+                    for j in range(n_fbs):
+                        t = fbs_idx[j]
+                        kd = kind[t]
+                        v = (rprev[t] + keep * (base[t] - rprev[t])
+                             + take[kd] * (rnow[t] - rprev[t]))
+                        if step_sd[kd] > 0.0:
+                            v += step_sd[kd] * np.random.normal(0.0, 1.0)
+                        base[t] = v
+                        rprev[t] = rnow[t]
+                    if st < chain_n - 1:
+                        # The next week's ranked teams are this ranking's top 25.
+                        for j in range(n_fbs):
+                            sortkey[j] = -base[fbs_idx[j]]
+                        top = np.argsort(sortkey)
+                        for j in range(n_fbs):
+                            top25[fbs_idx[j]] = 0
+                        for j in range(min(25, n_fbs)):
+                            top25[fbs_idx[top[j]]] = 1
+                # Selection day. The committee does not rank the teams in no
+                # title game again; the teams in one move by what it did to
+                # their ratings, and how the committee reads it.
+                for j in range(n_fbs):
+                    t = fbs_idx[j]
+                    v = base[t]
+                    if in_ccg[t] == 1:
+                        k = m_node[t]
+                        sel = (c0[k] + CCG_LOSS_SHARE * min(0.0, c1[k] - c0[k])
+                               if loser[k] else c1[k])
+                        v += sel - c0[k]
+                        if title_sd > 0.0:
+                            v += title_sd * np.random.normal(0.0, 1.0)
+                    final[t] = v
+                    sortkey[j] = -v
+            else:
+                # No ranking yet, with a nudge for the committee's own
+                # variability; or the last ranking, whose order stands.
+                for j in range(n_fbs):
+                    t = fbs_idx[j]
+                    k = m_node[t]
+                    v = (c0[k] + CCG_LOSS_SHARE * min(0.0, c1[k] - c0[k])
+                         if loser[k] else c1[k])
+                    v += lean[t]
+                    if committee_sd > 0.0:
+                        v += committee_sd * np.random.normal(0.0, 1.0)
+                    final[t] = v
+                    sortkey[j] = -v
 
             ranked = np.argsort(sortkey)
 
@@ -712,8 +815,9 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                 ranked = np.argsort(sortkey)
 
             # Head to head: a team directly below one it beat in the regular
-            # season swaps with it. Only the top of the table can matter to the
-            # field, so only that far down is checked.
+            # season swaps with it, unless the committee had seen that game and
+            # ranked the loser higher anyway (h2h_skip). Only the top of the
+            # table can matter to the field, so only that far down is checked.
             depth = h2h_depth
             if depth > n_fbs:
                 depth = n_fbs
@@ -722,8 +826,9 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                 for k in range(depth - 1):
                     hi = fbs_idx[ranked[k]]
                     lo = fbs_idx[ranked[k + 1]]
-                    if _beat(m_node[lo], m_node[hi], n_g, m_hn, m_an,
-                             hpts, apts, m_tg_ptr, m_tg_ref, m_tg_home):
+                    if h2h_skip[lo, hi] == 0 and _beat(
+                            m_node[lo], m_node[hi], n_g, m_hn, m_an,
+                            hpts, apts, m_tg_ptr, m_tg_ref, m_tg_home):
                         tmp = ranked[k]
                         ranked[k] = ranked[k + 1]
                         ranked[k + 1] = tmp
@@ -1273,13 +1378,14 @@ def _selection_rating(n_g, in_fit, hn, an, g_at_home, gval, hpts, apts,
                       prior_sd, prior_games, tol, max_iter,
                       corr_sd, corr_passes, gh_t, gh_logw,
                       tg_ptr, tg_ref, tg_home,
-                      r0, r1, c0, c1, work, ll, need, fvec, fwts):
+                      r0, r1, c0, c1, work, ll, need, fvec, fwts, full_c0):
     """massey.rate_selection_day() for one season.
 
     ``r0`` holds the power fit without the title games, already solved. This
     adds the fit with them, runs the correction on both, and leaves the
     with-title-games rating in ``c1`` and the without in ``c0``. ``loser``
-    flags who takes ``c0``.
+    flags who takes ``c0``. ``c0`` is worked out in full for the title game
+    losers only, unless ``full_c0`` asks for every FBS team.
     """
     for k in range(n_nodes):
         cc_of[k] = -1
@@ -1296,6 +1402,8 @@ def _selection_rating(n_g, in_fit, hn, an, g_at_home, gval, hpts, apts,
                  x_won, cc_h, cc_a, cc_home, cc_won, n_cc, False,
                  n_nodes, r0, r0[n_nodes], corr_sd,
                  corr_passes, gh_t, gh_logw, need, work, c1, ll)
+        for k in range(n_nodes):
+            c0[k] = c1[k]
         return
 
     # The fit with the title games starts from the one without.
@@ -1321,4 +1429,4 @@ def _selection_rating(n_g, in_fit, hn, an, g_at_home, gval, hpts, apts,
     _correct(n_g, in_fit, hn, an, g_at_home, hpts, apts, x_h, x_a, x_home, x_won,
              cc_h, cc_a, cc_home, cc_won, n_cc, False,
              n_nodes, r0, r0[n_nodes], corr_sd,
-             corr_passes, gh_t, gh_logw, loser, work, c0, ll)
+             corr_passes, gh_t, gh_logw, need if full_c0 else loser, work, c0, ll)

@@ -116,27 +116,36 @@ The rating is not the ranking. Four things happen on top of it:
 4. **Title game jump.** A title game winner sitting just behind the team it
    beat moves ahead of it, when the ratings are within 0.1.
 
-**The committee's own ranking.** From its first ranking in November, where the
-committee places a team against the model is known, and most of that lasts. A
-team's gap is the rating of the team the model has at the committee's place,
-less its own. A share of it is added on selection day in every simulated
-season: 0.9 with one ranking still to come, 0.6 with five. Over every pair of
-committee polls in 2014-25 that takes the model from 3.1 places off the
-committee's next ranking to 1.6, and from 3.0 to 2.5 five rankings on, with
-the share for each season picked on the others. The noise goes with it: 0.06
-with one ranking to come and 0.10 with five, which is what gives the best
-odds of a team finishing inside the playoff places. The last ranking comes
-after the title games and moves only the teams that played one, so on
-selection day a team in no title game has the noise of one ranking fewer,
-none at all in championship week, and a team in a title game has 0.10 more.
-Over the seven seasons whose title games the data marks, that scores better
-than the same noise on every team in six of them.
+**The committee's own ranking.** From its first ranking in November, the
+simulation does not rank the season afresh each week. Each simulated ranking
+is the one before it moved by that week's results, starting from the
+committee's latest. A team's gap is the rating of the team the model has at
+the committee's place, less its own. Each week a team keeps 90% of its gap and
+takes a share of what the week's games did to its rating: 40% if it won
+without beating a ranked team, or had no game, 75% if it beat a ranked team,
+and 120% if it lost. Each week has its own noise, 0.02 for the first kind and
+0.08 for the other two. A head to head result the committee had already seen
+and ranked against does not swap the two teams again.
+
+That is because the committee keeps teams that keep winning where it had
+them. Between two rankings it swaps two neighbours that both won 11% of the
+time, and drops a team that won three places or more 0.9% of the time.
+Rating the season afresh each week and adding back a share of the gap, as
+the simulation did before, swapped them 36% of the time and dropped them
+8.9%; this swaps them 24% and drops them 1.5%. It is also closer: over every
+run of one to four rankings in 2014-25, 2.00 places off the committee's later
+ranking against 2.10, and 1.98 with the settings for each season picked on
+the others.
 
 In championship week only the title games are played, and the committee does
 not rank the other teams again. A team in no title game keeps the place it
-has, and the teams in one move by what the game does to their ratings: 0.93
-places off the last ranking, against 1.02 for leaving the ranking before it
-as it was. Once the last ranking is out, the field is the committee's.
+has, and the teams in one move by what the game does to their ratings, with
+0.05 of noise for how the committee reads it: 0.94 places off the last
+ranking, against 1.02 for leaving the ranking before it as it was. The
+committee's title game losers have dropped a median of one place, six at
+most, and none has moved up; twice that noise scores about as well on the
+odds and drops a loser eight places or more 3% of the time. Once the last
+ranking is out, the field is the committee's.
 
 ## Conference races and the playoff field
 
@@ -174,7 +183,7 @@ The site also plays out single simulated seasons: every score week by week,
 the standings, the title games, the committee's ranking, selection day and
 the bracket. Each one is a draw from the same distribution the odds come
 from, rated the same way. It can carry this season's results or replay the
-whole year from week 1. It is a tab on every page and has its own address,
+whole year from week 1. A week the committee has ranked shows its ranking. It is a tab on every page and has its own address,
 `/season-simulator/`.
 
 ## How well it does

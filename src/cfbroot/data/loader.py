@@ -122,17 +122,20 @@ def load_season(year: int | None = None, *, live: bool = False,
 
     # The simulation reads the committee's ranking, and the run that values
     # last week's games needs the one before it, made without those results.
+    # The ones before that are what a simulated season shows for those weeks.
     week = state.poll_weeks.get("cfp")
     if week:
         state.cfp_polls[week] = state.polls["cfp"]
-        try:
-            before = {by_espn[int(tid)]: rank
-                      for tid, rank in poll_at(year, CFP_POLL, week - 1, force=force).items()
-                      if int(tid) in by_espn}
-            if before:
-                state.cfp_polls[week - 1] = before
-        except Exception:  # noqa: BLE001
-            pass
+        for back in range(week - 1, 0, -1):
+            try:
+                before = {by_espn[int(tid)]: rank
+                          for tid, rank in poll_at(year, CFP_POLL, back, force=force).items()
+                          if int(tid) in by_espn}
+            except Exception:  # noqa: BLE001
+                break
+            if not before:
+                break
+            state.cfp_polls[back] = before
 
     try:
         # What people thought before the season, which steadies the first few

@@ -235,43 +235,51 @@ def title_game_jump(order: list[str], ratings: dict, results: list,
 # all of it as noise would swing seeds by five places.
 COMMITTEE_SD = 0.050
 
-# Once the committee has ranked the teams, where it differs from this model is
-# known, and most of it lasts. LEAN_SHARE is how much of a team's gap is carried
-# to the committee's next ranking, the one after and so on; the first entry is
-# the ranking itself. Carrying it takes the model from 3.1 places off the next
-# ranking to 1.6, and from 3.0 to 2.5 five rankings on, better in every season
-# when the share is picked on the others.
+# Once the committee has ranked the teams, its next ranking is that one moved
+# by the week's results, and the one after is that one moved again, through to
+# selection day. A team's gap is the rating of the team the model has at the
+# committee's place less its own. Each week a team keeps KEEP of its gap and
+# takes a share of what the week's games did to its rating: TAKE_QUIET if it
+# won, or had no game, without beating a ranked team; TAKE_RANKED_WIN if it
+# beat one; TAKE_LOSS if it lost. STEP_SD is a week's noise for the first
+# kind and STEP_SD_MOVED for the other two.
 #
-# LEAN_SD is the committee noise to go with it: the one that gives the best
-# odds of finishing inside the 4th, 8th, 12th, 16th and 25th places. It is
-# above COMMITTEE_SD because what is left after the carry is chance, where
-# much of the gap COMMITTEE_SD was set against was not. With no ranking to go
-# on the same score wants 0.12 or more.
-#
-# Both from every pair of committee polls in 2014-25 but 2020:
-# python -m cfbroot.lean.
-LEAN_SHARE = (1.0, 0.9, 0.8, 0.8, 0.7, 0.6)
-LEAN_SD = (0.0, 0.06, 0.07, 0.08, 0.08, 0.10)
+# The committee keeps teams that keep winning where it had them. Between two
+# rankings it swaps two neighbours that both won 11% of the time, and drops a
+# team that won three places or more 0.9% of the time. Rating every week
+# afresh and carrying a share of the gap onto it, as this did before, swapped
+# them 36% of the time and dropped them 8.9%; this swaps them 24% and drops
+# them 1.5%. It is also closer: over every run of one to four rankings in
+# 2014-25 but 2020, 2.00 places off the committee's later ranking against
+# 2.10, and 1.54 against 1.69 one ranking on; with the settings for each
+# season picked on the others, 1.98 against 2.10, better in eight of eleven.
+# The noise is set by the odds of finishing inside the 4th, 8th, 12th, 16th
+# and 25th places: a log loss of 22.1 against 23.2 one ranking on, 25.0
+# against 25.3 two on, and worse from three on, where the games decide far
+# more than the committee does. More noise on the quiet teams scores a little
+# better and brings the swaps back. python -m cfbroot.lean.
+KEEP = 0.9
+TAKE_QUIET = 0.4
+TAKE_RANKED_WIN = 0.75
+TAKE_LOSS = 1.2
+STEP_SD = 0.02
+STEP_SD_MOVED = 0.08
 # The step into the last ranking is its own case, since only the title games
 # are played: a team in none of them keeps the place the committee gave it,
-# and the teams in them move by what the game does to their ratings. That is
-# 0.93 places off the last ranking over the seven seasons with title games
-# marked, against 1.02 for the ranking before it left as it was and 1.06 for
-# the carry above.
+# and the teams in them move by what the game does to their ratings, with
+# TITLE_GAME_SD of noise for how the committee reads the game. That is 0.94
+# places off the last ranking over the seven seasons with title games marked,
+# against 1.02 for the ranking before it left as it was.
 #
-# The noise follows the same split. The committee does not rank the other
-# teams again that week, so on selection day a team in no title game has the
-# noise of one ranking fewer than are left, and none at all once only the
-# title games are. The teams in a title game get TITLE_GAME_SD on top, for how
-# the committee reads the game. Over those seven seasons, one and two
-# rankings out, that scores 260 on the odds of finishing inside the cut lines
-# against 293 for LEAN_SD on every team alike, better in six of the seven;
-# the best is 0.12, and 0.106 picked on the other seasons. With noise on
-# every team, the teams in no title game moved about five places in title
-# game week where the committee moves them one at most, and a four-loss team
-# from outside the field could get in, which the committee has not done in
-# any ranking since 2014. python -m cfbroot.lean --last.
-TITLE_GAME_SD = 0.10
+# The committee's 25 title game losers from its top 16 in those seasons
+# dropped a median of one place, six at most, and none moved up. On the odds
+# of finishing inside the cut lines the noise scores best anywhere from 0.06
+# to 0.10, but at 0.10 a loser dropped eight places or more 3% of the time and
+# moved up two or more 8% of the time. At 0.05 that is 0.4% and 2.4%, for a
+# log loss about 5% higher. Kai found the drops too big on 2026-11-28. A
+# four-loss team from outside the field has not got in in any ranking since
+# 2014. python -m cfbroot.lean --last.
+TITLE_GAME_SD = 0.05
 
 # Worst loss and best win, the way the committee talks about bad losses and
 # quality wins. Both use the same curve and the same size:
@@ -358,7 +366,8 @@ class Ranking:
 
 
 def rank_teams(state, ratings: dict, rng=None, committee_sd: float = COMMITTEE_SD,
-               through_week: int | None = None) -> Ranking:
+               through_week: int | None = None, kept: frozenset = frozenset()
+               ) -> Ranking:
     """Order teams the way the committee is modelled to.
 
     The rating comes in, and four things happen to it: a nudge standing in for
@@ -366,6 +375,9 @@ def rank_teams(state, ratings: dict, rng=None, committee_sd: float = COMMITTEE_S
     head to head pass, then the conference title game jump. Pass an ``rng`` to draw the
     nudge; leave it out and the ordering is deterministic, which is what a
     single published ranking wants.
+
+    ``kept`` is (winner, loser) pairs the head to head pass leaves alone: the
+    committee had already seen the game and ranked the loser higher.
     """
     vals = dict(ratings)
     if rng is not None and committee_sd > 0:
@@ -376,7 +388,7 @@ def rank_teams(state, ratings: dict, rng=None, committee_sd: float = COMMITTEE_S
                         through_week)
     order = sorted(vals, key=lambda t: -vals[t])
     order, swaps = head_to_head_swap(
-        order, head_to_head_pairs(state, through_week=through_week))
+        order, head_to_head_pairs(state, through_week=through_week) - kept)
     order, jumps = title_game_jump(
         order, vals, title_game_pairs(state, through_week))
     return Ranking(order=order, ratings=vals, swaps=swaps, jumps=jumps)

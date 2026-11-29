@@ -13,7 +13,7 @@ import numpy as np
 
 from ..config import (MAX_CONF_SIZE, NO_CCG_CONFERENCES, POWER_CONFERENCES,
                       ModelParams)
-from ..massey import MasseyParams, SimSystem, sim_system
+from ..massey import MasseyParams, SimSystem, selection_week, sim_system
 from . import conference_rules as CR
 from ..model import Diagnostics, evaluate, win_probability
 
@@ -90,6 +90,52 @@ class ConferenceInfo:
 
 
 @dataclass
+class WeeklySystems:
+    """Rating systems for weeks partway through the season, one row each,
+    padded to the largest so the kernel can take them as plain arrays."""
+
+    nn: np.ndarray          # (W,) nodes in each
+    node: np.ndarray        # (W, n_teams) team -> node
+    in_fit: np.ndarray      # (W, n_g)
+    hn: np.ndarray          # (W, n_g)
+    an: np.ndarray
+    nx: np.ndarray          # (W,) extra games in each
+    xh: np.ndarray          # (W, max extra games)
+    xa: np.ndarray
+    xhome: np.ndarray
+    xg: np.ndarray
+    xwon: np.ndarray
+    minv: np.ndarray        # (W, max nodes + 1, max nodes + 1)
+    start: np.ndarray       # (W, max nodes + 1), home edge at index nn
+    prior: np.ndarray
+    prec: np.ndarray
+
+    @classmethod
+    def stack(cls, systems: list, n_teams: int, n_g: int) -> "WeeklySystems":
+        # At least one row, so the kernel always sees the same array shapes.
+        w = max(len(systems), 1)
+        n1 = max([s.n_nodes + 1 for s in systems] or [2])
+        mx = max([s.x_h.size for s in systems] or [1]) or 1
+        out = cls(nn=np.zeros(w, np.int32), node=np.zeros((w, n_teams), np.int32),
+                  in_fit=np.zeros((w, n_g), np.uint8), hn=np.zeros((w, n_g), np.int32),
+                  an=np.zeros((w, n_g), np.int32), nx=np.zeros(w, np.int32),
+                  xh=np.zeros((w, mx), np.int32), xa=np.zeros((w, mx), np.int32),
+                  xhome=np.zeros((w, mx)), xg=np.zeros((w, mx)),
+                  xwon=np.zeros((w, mx), np.uint8), minv=np.zeros((w, n1, n1)),
+                  start=np.zeros((w, n1)), prior=np.zeros((w, n1)), prec=np.zeros((w, n1)))
+        for i, s in enumerate(systems):
+            n, x = s.n_nodes + 1, s.x_h.size
+            out.nn[i], out.nx[i] = s.n_nodes, x
+            out.node[i] = s.node
+            out.in_fit[i], out.hn[i], out.an[i] = s.g_in_fit, s.g_hnode, s.g_anode
+            out.xh[i, :x], out.xa[i, :x], out.xhome[i, :x] = s.x_h, s.x_a, s.x_home
+            out.xg[i, :x], out.xwon[i, :x] = s.x_g, s.x_won
+            out.minv[i, :n, :n] = s.minv
+            out.start[i, :n], out.prior[i, :n], out.prec[i, :n] = s.start, s.prior, s.prec
+        return out
+
+
+@dataclass
 class KernelInputs:
     """Flat arrays handed to the numba kernel. All indices are team indices."""
 
@@ -126,17 +172,31 @@ class KernelInputs:
 
     massey: SimSystem               # the rating system fitted to this schedule
 
-    # The committee's latest ranking against the model's, as it counts on
-    # selection day, and the committee noise left once that is known: for
-    # every team, and on top of that for a team in a title game.
+    # Before the committee ranks anyone, its noise, drawn once a season; once
+    # its last ranking is out, that order as steps far apart (lean). A title
+    # game team's noise on selection day.
     lean: np.ndarray
     committee_sd: float
     title_sd: float
     h2h_depth: int
-    # Championship week: a team in no title game is rated as it was when the
-    # committee last ranked, which is held; hold says whether that is on.
-    held: np.ndarray
-    hold: bool
+    # In between, the committee's latest ranking moved a week at a time to
+    # selection day, as lean.update() does it. Each step is the games of
+    # weeks chain_lo to chain_hi; the model's rating after all but the last
+    # is fitted with the stacked systems in ``weekly``.
+    chain_on: bool
+    chain_lo: np.ndarray
+    chain_hi: np.ndarray
+    g_week: np.ndarray                 # (n_g,) each sim game's week
+    chain_base: np.ndarray             # the committee's rating at its ranking
+    chain_r0: np.ndarray               # the model's rating then
+    chain_ranked: np.ndarray           # 1 for a team in its top 25
+    weekly: WeeklySystems
+    keep: float                        # lean.update()'s settings
+    take: np.ndarray
+    step_sd: np.ndarray
+    # (winner, loser) games the committee had seen and still ranked the loser
+    # higher, which the head to head pass leaves alone.
+    h2h_skip: np.ndarray
 
     n_teams: int
     n_conf: int
@@ -332,7 +392,8 @@ class SeasonState:
                             or np.zeros((0, CR.N_STEPS)), dtype=np.int8).reshape(-1, CR.N_STEPS)
         conf_tbflags = np.array([c.tb_flags for c in self.conferences], dtype=np.int32)
 
-        from ..lean import for_state      # late: lean reads the rating, which reads this
+        from .. import selection          # late: lean reads the rating, which reads this
+        from ..lean import for_state, step_sds, takes
         known = for_state(self)
         lean = np.zeros(n_teams, dtype=np.float64)
         h2h_depth = p.h2h_depth
@@ -343,13 +404,33 @@ class SeasonState:
             for i, place in known.poll.items():
                 lean[i] = 1000.0 - 10.0 * place
             h2h_depth = 0
-        else:
-            for i, v in known.carried().items():
-                lean[i] = v
-        held = np.zeros(n_teams, dtype=np.float64)
-        if known.holds:
+
+        # The committee's ranking, moved a week at a time. The last week
+        # before the title games takes in any other game in their week.
+        g_week = np.array([g["week"] for g in sim_games], dtype=np.int32)
+        steps = known.weeks()
+        cut = selection_week(self)
+        chain_lo = np.array(steps or [0], dtype=np.int32)
+        chain_hi = np.array(steps or [0], dtype=np.int32)
+        if steps and cut is not None:
+            chain_hi[-1] = cut
+        chain_base = np.zeros(n_teams, dtype=np.float64)
+        chain_r0 = np.zeros(n_teams, dtype=np.float64)
+        chain_ranked = np.zeros(n_teams, dtype=np.uint8)
+        h2h_skip = np.zeros((n_teams, n_teams), dtype=np.uint8)
+        if known.chained:
+            for i, v in known.base().items():
+                chain_base[i] = v
             for i, v in known.rated.items():
-                held[i] = v
+                chain_r0[i] = v
+            for i in known.poll:
+                chain_ranked[i] = 1
+            idx = {t.school: t.idx for t in self.teams}
+            for w, l in known.kept:
+                h2h_skip[idx[w], idx[l]] = 1
+        weekly = WeeklySystems.stack(
+            [sim_system(self, sim_games, self.fcs_games, g_pwin, self.massey,
+                        through_week=w) for w in steps[:-1]], n_teams, n_g)
 
         return KernelInputs(
             rating=rating, conf_id=conf_id, div_id=div_id, is_fbs=is_fbs,
@@ -365,7 +446,15 @@ class SeasonState:
             massey=msys,
             lean=lean, committee_sd=known.sd(p.committee_sd),
             title_sd=known.title_sd(p.committee_sd), h2h_depth=h2h_depth,
-            held=held, hold=bool(known.holds),
+            chain_on=bool(known.chained), chain_lo=chain_lo, chain_hi=chain_hi,
+            g_week=g_week, chain_base=chain_base, chain_r0=chain_r0,
+            chain_ranked=chain_ranked, weekly=weekly, h2h_skip=h2h_skip,
+            take=np.array(takes(), dtype=np.float64),
+            # scaled like title_sd, so a caller that switched the committee
+            # noise off has none here either
+            step_sd=np.array(step_sds(), dtype=np.float64)
+            * (p.committee_sd / selection.COMMITTEE_SD if selection.COMMITTEE_SD > 0 else 0.0),
+            keep=float(selection.KEEP),
             n_teams=n_teams, n_conf=n_conf,
         )
 

@@ -21,7 +21,7 @@ import numpy as np
 from .. import massey, selection
 from ..config import CCG_LOSS_SHARE, MAX_CONF_SIZE
 from ..data.season import TO_SIMULATE, SeasonState
-from ..lean import Lean, for_state, seen_week
+from ..lean import Lean, for_state, kinds, results, seen_week, update
 from . import kernels as K
 from .kernels import TBF_HOSTED, _order_conference, _title_game_pair
 
@@ -176,6 +176,62 @@ def _rate(sys, ki, hpts, apts, mp, p):
     return out
 
 
+def _step_system(state: SeasonState, ki, weekly, w: int, last: bool = True):
+    """The rating system for a ranking after week ``w``. With ``last``, the
+    last week before the title games reads selection day's without them,
+    which is what the kernel has to hand."""
+    cut = massey.selection_week(state)
+    if last and cut is not None and w >= cut - 1:
+        return ki.massey
+    sysw = (weekly or {}).get(w)
+    if sysw is None:
+        games = [g for g in state.games if not g["is_ccg"]]
+        sysw = massey.sim_system(state, games, state.fcs_games, ki.g_pwin,
+                                 state.massey, through_week=w)
+    return sysw
+
+
+def _chain(state: SeasonState, ki, known: Lean, games, hpts, apts, through: int,
+           weekly=None, rng=None, quiet_through: int = 10**6, ranking=None):
+    """The committee's latest ranking moved a week at a time, through week
+    ``through``, the way the kernel does it.
+
+    ``games`` holds the season's results, real or simulated, and ``hpts`` and
+    ``apts`` their scores in the kernel's order. A week after
+    ``quiet_through`` gets the committee's noise from ``rng``; the weeks up
+    to it are ones really played, which move the ranking the same way in
+    every season. Returns the committee's rating by school and, when
+    ``ranking`` is the season to rank, each week's order.
+    """
+    p, mp = state.params, state.massey
+    fbs = state.fbs_teams
+    names = {t.idx: t.school for t in state.teams}
+    cut = massey.selection_week(state)
+    base = {names[i]: v for i, v in known.base().items()}
+    before = {names[i]: v for i, v in known.rated.items()}
+    ranked = {names[i] for i in known.poll}
+    sd = tuple(float(x) for x in ki.step_sd)
+    orders = {}
+    for w in known.weeks():
+        if w > through:
+            break
+        sysw = _step_system(state, ki, weekly, w)
+        vals = _rate(sysw, ki, hpts, apts, mp, p)
+        now = {t.school: float(vals[sysw.node[t.idx]]) for t in fbs}
+        hi = cut if cut is not None and w >= cut - 1 else w
+        played = [(names[a], names[b]) for a, b in results(games, w, hi)]
+        base = update(base, before, now, kinds(played, ranked),
+                      rng if w > quiet_through else None, keep=ki.keep,
+                      take=tuple(float(x) for x in ki.take), sd=sd)
+        before = now
+        # The next week's ranked teams are this ranking's top 25.
+        ranked = set(sorted(base, key=lambda t: -base[t])[:POLL_DEPTH])
+        if ranking is not None:
+            orders[w] = selection.rank_teams(ranking, base, through_week=w,
+                                             kept=known.kept).order
+    return base, orders
+
+
 def committee_now(state: SeasonState, ki=None, weekly=None) -> dict | None:
     """The committee's ranking as the model has it on the results so far, and
     the field it would pick if the season ended there.
@@ -203,11 +259,6 @@ def committee_now(state: SeasonState, ki=None, weekly=None) -> dict | None:
     known = for_state(state)
     ahead = None if known.week is None else week + 1 - known.week
     p, mp = state.params, state.massey
-    sysw = None if final else (weekly or {}).get(week)
-    if sysw is None and not final:
-        games = [g for g in state.games if not g["is_ccg"]]
-        sysw = massey.sim_system(state, games, state.fcs_games, ki.g_pwin, mp,
-                                 through_week=week)
     teams = state.teams
     fbs = state.fbs_teams
     n_g = ki.g_home.size
@@ -221,28 +272,32 @@ def committee_now(state: SeasonState, ki=None, weekly=None) -> dict | None:
         hpts[i], apts[i], winner[i] = g["home_points"], g["away_points"], g["status"]
         wins[g["home_idx"] if g["status"] == HOME_WON else g["away_idx"]] += 1
 
-    if final:
-        by_school, _ = massey.rate_selection_day(state, extra_games=state.fcs_games)
-    else:
-        vals = _rate(sysw, ki, hpts, apts, mp, p)
-        by_school = {t.school: float(vals[sysw.node[t.idx]]) for t in fbs}
-    a = _ap_weight(week)
-    if a > 0:
-        spread = float(np.std(list(by_school.values()))) or 1.0
-        prior = _preseason_prior(state, spread)
-        mean = float(np.mean(list(by_school.values())))
-        by_school = {t: (1 - a) * v + a * (mean + prior[t])
-                     for t, v in by_school.items()}
-    if ahead is not None and ahead >= 0:
-        carried = known.carried(ahead)
-        if final and ahead == 1 and known.holds:
-            carried = known.carried()
+    if known.chained and ahead is not None and ahead >= 0:
+        # The committee's own ranking, moved by each week played since.
+        by_school, _ = _chain(state, ki, known, state.games, hpts, apts, week, weekly)
+        if final:
+            sel, _ = massey.rate_selection_day(state, extra_games=state.fcs_games)
+            c0 = _rate(ki.massey, ki, hpts, apts, mp, p)
             played = {s for pair in selection.title_game_pairs(state, week) for s in pair}
-            by_school = {t.school: by_school[t.school] if t.school in played
-                         else known.rated.get(t.idx, by_school[t.school]) for t in fbs}
-        by_school = {t.school: by_school[t.school] + carried.get(t.idx, 0.0)
-                     for t in fbs}
-    order = selection.rank_teams(state, by_school, through_week=week).order
+            by_school = {t.school: by_school[t.school]
+                         + (sel[t.school] - float(c0[ki.massey.node[t.idx]])
+                            if t.school in played else 0.0) for t in fbs}
+    else:
+        if final:
+            by_school, _ = massey.rate_selection_day(state, extra_games=state.fcs_games)
+        else:
+            sysw = _step_system(state, ki, weekly, week, last=False)
+            vals = _rate(sysw, ki, hpts, apts, mp, p)
+            by_school = {t.school: float(vals[sysw.node[t.idx]]) for t in fbs}
+        a = _ap_weight(week)
+        if a > 0:
+            spread = float(np.std(list(by_school.values()))) or 1.0
+            prior = _preseason_prior(state, spread)
+            mean = float(np.mean(list(by_school.values())))
+            by_school = {t: (1 - a) * v + a * (mean + prior[t])
+                         for t, v in by_school.items()}
+    order = selection.rank_teams(state, by_school, through_week=week,
+                                 kept=known.kept).order
     if ahead == 0:
         order = known.settle(order, {t.idx: t.school for t in fbs})
 
@@ -322,18 +377,15 @@ def sample_season(state: SeasonState, seed: int | None = None,
     eff = {t.idx: t.rating + (p.rating_sd * rng.normal() if t.is_fbs else 0.0)
            for t in teams}
 
-    # How this committee sees each team, drawn once for the season: a
-    # committee that liked a team in October still likes it in November.
-    # Where the real one has ranked the teams, that is carried in as well,
-    # less of it the further a week is from that ranking. A season replayed
-    # from the start is a different season, and takes none of it.
+    # How this committee sees each team before the real one has ranked
+    # anyone, drawn once for the season: a committee that liked a team in
+    # October still likes it in November. Once the real one has ranked them,
+    # each ranking after is its last moved by the week's results instead. A
+    # season replayed from the start is a different season, and takes none
+    # of it.
     known = Lean() if from_start else for_state(state)
     sd = p.committee_sd if from_start else ki.committee_sd
     drawn = {t.school: sd * rng.normal() for t in teams if t.is_fbs}
-
-    def lean(steps):
-        carried = known.carried(steps)
-        return {t.school: drawn[t.school] + carried.get(t.idx, 0.0) for t in fbs}
 
     games = []
     for g in state.games:
@@ -472,36 +524,37 @@ def sample_season(state: SeasonState, seed: int | None = None,
     # Early on there is little to go on, so the preseason poll carries part of
     # the weight and fades out by week nine.
     #
-    # A week that has really been played is ranked as it was, not by this
-    # season's committee: with the committee's own ranking where it has
-    # published one, and otherwise as committee_now() projects it, with no
-    # noise. The weeks after go on from there as in the rooting guide's
-    # simulations, the gap carried with less of it each week, and this
-    # season's committee noise on top.
+    # A week the committee has ranked is shown as it ranked it. From its
+    # latest ranking each one after is the one before moved by that week's
+    # results, as in the rooting guide's simulations: the weeks already
+    # played move it the same way in every season, which is committee_now(),
+    # and the weeks after with this season's results and committee noise.
     played = -1 if from_start else seen_week(state)
     real = {w - 1: ranks for w, ranks in (getattr(state, "cfp_polls", None) or {}).items()
             if ranks and w - 1 <= played}
     names = {t.idx: t.school for t in fbs}
+    chain, chained = {}, {}
+    if known.chained:
+        chain, chained = _chain(state, ki, known, games, hpts, apts, 10**6, weekly,
+                                rng, quiet_through=played, ranking=sim if weekly else None)
     polls, actual = {}, []
     for w, sysw in (weekly or {}).items():
-        vals = _rate(sysw, ki, hpts, apts, mp, p)
-        by_school = {t.school: float(vals[sysw.node[t.idx]]) for t in fbs}
-        a = _ap_weight(w)
-        if a > 0:
-            spread = float(np.std(list(by_school.values()))) or 1.0
-            prior = _preseason_prior(state, spread)
-            mean = float(np.mean(list(by_school.values())))
-            by_school = {t: (1 - a) * v + a * (mean + prior[t])
-                         for t, v in by_school.items()}
-        # The ranking after week w carries the number w + 1.
-        steps = 0 if known.week is None else abs(w + 1 - known.week)
-        if w <= played:
-            carried = known.carried(steps)
-            seen = {t.school: carried.get(t.idx, 0.0) for t in fbs}
+        if w in chained:
+            order = chained[w]
         else:
-            seen = lean(steps)
-        by_school = {t: v + seen[t] for t, v in by_school.items()}
-        order = selection.rank_teams(sim, by_school, through_week=w).order
+            vals = _rate(sysw, ki, hpts, apts, mp, p)
+            by_school = {t.school: float(vals[sysw.node[t.idx]]) for t in fbs}
+            a = _ap_weight(w)
+            if a > 0:
+                spread = float(np.std(list(by_school.values()))) or 1.0
+                prior = _preseason_prior(state, spread)
+                mean = float(np.mean(list(by_school.values())))
+                by_school = {t: (1 - a) * v + a * (mean + prior[t])
+                             for t, v in by_school.items()}
+            # A week really played has no season's committee to rank it.
+            if w > played:
+                by_school = {t: v + drawn[t] for t, v in by_school.items()}
+            order = selection.rank_teams(sim, by_school, through_week=w).order
         if w in real:
             order = Lean(poll=real[w]).settle(order, names)
             actual.append(w)
@@ -518,24 +571,29 @@ def sample_season(state: SeasonState, seed: int | None = None,
                         mp.correction_abs, mp.correction_passes, m.gh_t, m.gh_logw,
                         m.tg_ptr, m.tg_ref, m.tg_home, r0, r0.copy(), c0, c1,
                         np.zeros(n), np.zeros((n, m.gh_t.size)), np.zeros(n, np.uint8),
-                        vec, wts)
+                        vec, wts, bool(known.chained))
     def rated(k):
         return (c0[k] + CCG_LOSS_SHARE * min(0.0, c1[k] - c0[k])) if loser[k] else c1[k]
-    ratings = {t.school: float(rated(m.node[t.idx])) for t in fbs}
-    if known.holds:
-        played = {teams[i].school for g in title_games for i in (g["home"], g["away"])}
-        ratings = {t.school: ratings[t.school] if t.school in played
-                   else known.rated.get(t.idx, ratings[t.school]) for t in fbs}
-    last = lean(None)
-    ratings = {t: v + last[t] for t, v in ratings.items()}
-    # A title game is read afresh on selection day, as in the kernel.
     title_sd = 0.0 if from_start else ki.title_sd
-    if title_sd > 0:
-        for g in title_games:
-            for i in (g["home"], g["away"]):
-                ratings[teams[i].school] += title_sd * rng.normal()
-    ranking = selection.rank_teams(sim, ratings,
-                                   through_week=massey.selection_week(sim))
+    if known.chained:
+        # The committee does not rank the teams in no title game again; the
+        # teams in one move by what it did to their ratings, and how the
+        # committee reads it, as in the kernel.
+        in_title = {teams[i].school for g in title_games for i in (g["home"], g["away"])}
+        ratings = {}
+        for t in fbs:
+            k = m.node[t.idx]
+            v = chain[t.school]
+            if t.school in in_title:
+                v += float(rated(k) - c0[k])
+                if title_sd > 0:
+                    v += title_sd * rng.normal()
+            ratings[t.school] = v
+    else:
+        ratings = {t.school: float(rated(m.node[t.idx])) + drawn[t.school]
+                   + known.gap.get(t.idx, 0.0) for t in fbs}
+    ranking = selection.rank_teams(sim, ratings, through_week=massey.selection_week(sim),
+                                   kept=known.kept)
     if known.final:
         ranking.order = known.settle(ranking.order, {t.idx: t.school for t in fbs})
     fmt = selection.playoff_format(state.year)
