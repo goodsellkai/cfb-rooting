@@ -153,6 +153,15 @@ section that stays on screen after the app loads and is what crawlers read.
   simulated season fills the same twelve places, so the swings over all teams
   sum to zero and half their absolute sum is the share of the field that
   changes hands; times 2p(1-p), a lopsided game counts for less than a toss-up.
+- **A team two tied teams finish ahead of is out for both spots** in the SEC,
+  Big Ten and MAC (`ELIMINATE` in conference_rules, "eliminated from
+  contention" in the SEC and Big Ten policies): when a step leaves two or more
+  level at the top, every team below them is out, and does not come back for
+  the second spot. The kernel (`elim` in `_order_conference`) and clinch.py
+  (`_pick` returns the teams put out with each winner) both carry it. Without
+  it, on 2026-11-28 the page said Indiana only had to win: in the four-way
+  tie at 7-2, UCLA came back for the second spot and made a three-team tie
+  Indiana won, where the Big Ten sends Oregon and Iowa.
 - **Clinching is worked out from the results, not simulated.** `web/clinch.py`
   plays the games left out against each conference's real tiebreakers, a port
   of `kernels._break_tie` that `tests/test_clinch.py` checks against the kernel.

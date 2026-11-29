@@ -142,6 +142,7 @@ class Race:
 
         self.unequal = bool(self.rules.flags & CR.UNEQUAL)
         self.restart = bool(self.rules.flags & CR.RESTART)
+        self.eliminate = bool(self.rules.flags & CR.ELIMINATE)
         self.spots = 1 if divisions else 2
         self.div = [(divisions or {}).get(t) for t in self.teams]
         self.pools = [
@@ -266,9 +267,11 @@ class Race:
 
     # A tie, step by step: the same walk as kernels._break_tie.
 
-    def _pick(self, grp, div, k=0, log=None) -> set:
+    def _pick(self, grp, div, k=0, log=None, gone=frozenset()) -> set:
         """Who can come out of a tied group: one team, unless a step the
-        results cannot settle decides it. ``log`` collects the steps."""
+        results cannot settle decides it. Each is given with the teams the
+        tie put out of the running for the next place as well (CR.ELIMINATE),
+        which ``gone`` starts. ``log`` collects the steps."""
         grp = list(grp)
         res = self.res
         while len(grp) > 1:
@@ -283,7 +286,7 @@ class Race:
             if code == CR.RATING:
                 if log is not None:
                     log.append({"code": code, "teams": grp[:], "keep": grp[:]})
-                return set(grp)
+                return {(a, gone) for a in grp}
             if code == CR.TOTAL_WINS and not self._totals_settled:
                 if log is not None:
                     log.append({"code": code, "teams": grp[:], "keep": grp[:]})
@@ -291,7 +294,10 @@ class Race:
                 for size in range(1, n + 1):
                     for sub in combinations(grp, size):
                         again = size < n and (size == 2 or self.restart)
-                        out |= self._pick(sub, div, 0 if again else k + 1)
+                        out_now = gone
+                        if self.eliminate and 1 < size < n:
+                            out_now = gone | frozenset(set(grp) - set(sub))
+                        out |= self._pick(sub, div, 0 if again else k + 1, gone=out_now)
                 return out
 
             note = None
@@ -307,7 +313,7 @@ class Race:
                         if log is not None:
                             log.append({"code": code, "teams": grp[:], "keep": [beat],
                                         "note": "beat"})
-                        return {beat}
+                        return {(beat, gone)}
                     lost = next((a for a in grp if all(
                         b == a or (res[b][a] > 0 and res[a][b] == 0) for b in grp)), None)
                     if lost is not None:
@@ -316,6 +322,8 @@ class Race:
                                         "keep": [a for a in grp if a != lost],
                                         "note": "lost"})
                         grp.remove(lost)
+                        if self.eliminate:
+                            gone = gone | {lost}
                         k = 0
                         continue
                     pairs, note = [(0, 0)] * n, "unmet"
@@ -389,15 +397,18 @@ class Race:
             if len(keep) == n:
                 k += 1
                 continue
+            if self.eliminate and len(keep) > 1:
+                gone = gone | frozenset(a for a in grp if a not in keep)
             grp = keep
             if len(grp) > 1:
                 k = 0 if len(grp) == 2 or self.restart else k + 1
-        return {grp[0]}
+        return {(grp[0], gone)}
 
-    def _tied(self, pool, taken) -> list:
-        """The teams level at the top of what is not yet taken. A team whose
+    def _tied(self, pool, taken, gone=frozenset()) -> list:
+        """The teams level at the top of what is not yet taken, leaving out
+        those a tie for an earlier place put out of the running. A team whose
         games are not all settled and could still be among them stops it."""
-        rest = [j for j in pool if j not in taken]
+        rest = [j for j in pool if j not in taken and j not in gone]
         if not rest:
             return []
         best = max(self.w[j] / max(self.g[j], 1) for j in rest)
@@ -425,18 +436,18 @@ class Race:
         div = self.div[i]
         out = []
 
-        def fill(taken):
+        def fill(taken, gone):
             if len(taken) == self.spots:
                 out.append(taken)
                 return
-            grp = self._tied(pool, taken)
+            grp = self._tied(pool, taken, gone)
             if not grp:
                 out.append(taken)
                 return
-            for p in self._pick(grp, div):
-                fill(taken + (p,))
+            for p, g in self._pick(grp, div, gone=gone):
+                fill(taken + (p,), g)
 
-        fill(())
+        fill((), frozenset())
         return out
 
     def _verdict(self, i) -> str:
@@ -444,46 +455,47 @@ class Race:
         a step the results cannot settle decides it."""
         pool, div = self.pools[i], self.div[i]
 
-        def fill(taken):
+        def fill(taken, gone):
             if i in taken:
                 return {"in"}
             if len(taken) == self.spots:
                 return {"out"}
-            grp = self._tied(pool, taken)
+            grp = self._tied(pool, taken, gone)
             if not grp:
                 return {"out"}
             out = set()
-            for p in self._pick(grp, div):
-                out |= fill(taken + (p,))
+            for p, g in self._pick(grp, div, gone=gone):
+                out |= fill(taken + (p,), g)
             return out
 
-        got = fill(())
+        got = fill((), frozenset())
         return got.pop() if len(got) == 1 else "open"
 
     def _deciding_step(self, i):
         """The step that settles ``i``'s place, and what it showed: the one
         that took it out of a tie, or the last one it was in."""
         pool, div = self.pools[i], self.div[i]
-        taken, code, shown = (), None, None
-        while len(taken) < self.spots and i not in taken:
-            grp = self._tied(pool, taken)
+        taken, gone, code, shown = (), frozenset(), None, None
+        while len(taken) < self.spots and i not in taken and i not in gone:
+            grp = self._tied(pool, taken, gone)
             if not grp:
                 break
             if len(grp) <= self.spots - len(taken):
                 taken += tuple(grp)
                 continue
             log = []
-            got = self._pick(grp, div, log=log)
+            got = self._pick(grp, div, log=log, gone=gone)
             if i in grp:
                 for step in log:
                     code, shown = step["code"], step.get("shown")
                     if i not in step["keep"]:
                         break
-            if len(got) > 1:
+            if len({p for p, _ in got}) > 1:
                 code = log[-1]["code"] if log else code
                 shown = None
                 break
-            taken += tuple(got)
+            p, gone = next(iter(got))
+            taken += (p,)
         return code, shown
 
     # The search.
@@ -1033,9 +1045,9 @@ class Race:
         names = sorted({d for d in now.div if d}) if self._divisions else [None]
         for div in names:
             pool = [j for j in range(now.n) if not div or now.div[j] == div]
-            taken, ties = (), []
+            taken, gone, ties = (), frozenset(), []
             while len(taken) < now.spots:
-                grp = now._tied(pool, taken)
+                grp = now._tied(pool, taken, gone)
                 if not grp:
                     break
                 if len(grp) == 1:
@@ -1048,14 +1060,16 @@ class Race:
                     taken += tuple(grp)
                     continue
                 log = []
-                got = now._pick(grp, div, log=log)
+                got = now._pick(grp, div, log=log, gone=gone)
                 ties.append({
                     "teams": team_ids, "place": place, "all_in": False,
-                    "winner": now.teams[next(iter(got))] if len(got) == 1 else None,
+                    "winner": (now.teams[next(iter(got))[0]]
+                               if len({p for p, _ in got}) == 1 else None),
                     "steps": [now._step_for_page(s) for s in log]})
-                if len(got) > 1:
+                if len({p for p, _ in got}) > 1:
                     break
-                taken += tuple(got)
+                p, gone = next(iter(got))
+                taken += (p,)
             out.append({"division": div, "in": [now.teams[j] for j in taken],
                         "open": now.spots - len(taken), "ties": ties})
         return out

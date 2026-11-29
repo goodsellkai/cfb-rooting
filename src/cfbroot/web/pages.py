@@ -1623,7 +1623,7 @@ def _tiebreak_lead(conf, year) -> str:
 
 def _tie_rules(conf, year) -> list[str]:
     """How the steps are run, which is the part a list of them leaves out."""
-    from ..data.conference_rules import RESTART, UNEQUAL, title_rules
+    from ..data.conference_rules import ELIMINATE, RESTART, UNEQUAL, title_rules
     rules = title_rules(conf, year)
     out = []
     if rules.flags & UNEQUAL:
@@ -1633,6 +1633,10 @@ def _tie_rules(conf, year) -> list[str]:
         out.append("Two teams level at the top both go, and no step is needed.")
     out.append("A tie for a spot runs through the steps until one team is left. It "
                "takes the spot, and the rest start again for the next one.")
+    if rules.flags & ELIMINATE:
+        out.append("A step that leaves two or more teams level at the top puts every "
+                   "team below them out for both spots, so it does not come back for "
+                   "the second one.")
     if rules.flags & RESTART:
         out.append("Whenever a step cuts a tie down, the teams left start again at "
                    "step 1.")

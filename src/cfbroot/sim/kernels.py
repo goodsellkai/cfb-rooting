@@ -94,15 +94,18 @@ TB_RATING = 7
 TBF_RESTART = 1
 TBF_UNEQUAL = 2
 TBF_HOSTED = 4
+TBF_ELIMINATE = 8
 
 
 @njit(cache=True)
 def _break_tie(grp, n, res, pct, members, cwins, closses, wins, score,
-               div_id, div, steps2, stepsm, flags, n_m, val, keep, cm):
+               div_id, div, steps2, stepsm, flags, n_m, val, keep, cm, elim):
     """Pick one team out of a tied group, by a conference's own steps.
 
     ``grp[:n]`` holds local member indices and is narrowed in place. ``res``
     is the conference's results table: res[i, j] is how often i beat j.
+    With TBF_ELIMINATE, a team a step drops while two or more stay level is
+    marked in ``elim``: it is out of the running for the next place too.
     """
     k = 0
     for _guard in range(200):
@@ -153,6 +156,8 @@ def _break_tie(grp, n, res, pct, members, cwins, closses, wins, score,
                         dropped = a
                         break
                 if dropped >= 0:
+                    if (flags & TBF_ELIMINATE) != 0:
+                        elim[grp[dropped]] = 1
                     for a in range(dropped, n - 1):
                         grp[a] = grp[a + 1]
                     n -= 1
@@ -261,6 +266,10 @@ def _break_tie(grp, n, res, pct, members, cwins, closses, wins, score,
             continue
         if m == 1:
             return keep[0]
+        if (flags & TBF_ELIMINATE) != 0:
+            for a in range(n):
+                if val[a] < top - 1e-12:
+                    elim[grp[a]] = 1
         for a in range(m):
             grp[a] = keep[a]
         n = m
@@ -307,17 +316,20 @@ def _order_conference(members, n_m, cwins, closses, wins, score, div_id, div,
     keep = np.zeros(n_m, dtype=np.int32)
     val = np.zeros(n_m, dtype=np.float64)
     cm = np.zeros(n_m, dtype=np.uint8)
+    # Teams a tie for an earlier place put out of the running (TBF_ELIMINATE).
+    elim = np.zeros(n_m, dtype=np.uint8)
     n_out = 0
     for _p in range(n_pick):
         best = -1.0
         for j in range(n_m):
-            if taken[j] == 0 and (div < 0 or div_id[members[j]] == div) and pct[j] > best:
+            if (taken[j] == 0 and elim[j] == 0 and (div < 0 or div_id[members[j]] == div)
+                    and pct[j] > best):
                 best = pct[j]
         if best < 0.0:
             break
         n = 0
         for j in range(n_m):
-            if (taken[j] == 0 and (div < 0 or div_id[members[j]] == div)
+            if (taken[j] == 0 and elim[j] == 0 and (div < 0 or div_id[members[j]] == div)
                     and abs(pct[j] - best) <= 1e-12):
                 grp[n] = j
                 n += 1
@@ -341,7 +353,7 @@ def _order_conference(members, n_m, cwins, closses, wins, score, div_id, div,
                         n += 1
                         break
         pick = _break_tie(grp, n, res, pct, members, cwins, closses, wins, score,
-                          div_id, div, steps2, stepsm, flags, n_m, val, keep, cm)
+                          div_id, div, steps2, stepsm, flags, n_m, val, keep, cm, elim)
         order[n_out] = pick
         n_out += 1
         taken[pick] = 1

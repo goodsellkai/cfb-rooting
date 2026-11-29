@@ -18,7 +18,10 @@ Checked for 2026 against the conferences' own publications:
 
 Every conference sends its top two by conference winning percentage, except
 the Sun Belt, which sends its East and West division winners. Ties go through
-the steps below in order, one place at a time.
+the steps below in order, one place at a time. In the SEC, Big Ten and MAC a
+team that two or more tied teams finish ahead of at a step is out for both
+places ("eliminated from contention" in the SEC's and Big Ten's policies),
+so it does not come back for the second; the others' policies do not say.
 
 The last step in every conference is something the simulator does not have:
 SportSource Analytics' ratings, the SEC's capped scoring margin, the CFP
@@ -45,6 +48,10 @@ N_STEPS = 8      # columns in the step tables
 RESTART = 1      # a narrowed group of three or more starts over (SEC)
 UNEQUAL = 2      # teams with more or fewer conference games can join a tie (ACC)
 HOSTED = 4       # the title game is at the higher seed's stadium
+# A step that leaves two or more teams level at the top puts every team below
+# them out of the running for both spots, not just the first (SEC, Big Ten,
+# MAC). Two teams level at the top are both in.
+ELIMINATE = 8
 
 
 @dataclass(frozen=True)
@@ -74,9 +81,9 @@ def title_rules(conference: str | None, year: int) -> TitleRules:
     """The rules a conference's title race ran under in ``year``."""
     c = conference or ""
     if c == "SEC":
-        return TitleRules(_POWER_ORDER, _POWER_ORDER, RESTART)
+        return TitleRules(_POWER_ORDER, _POWER_ORDER, RESTART | ELIMINATE)
     if c == "Big Ten":
-        return TitleRules(_POWER_ORDER, _POWER_ORDER)
+        return TitleRules(_POWER_ORDER, _POWER_ORDER, ELIMINATE)
     if c == "Big 12":
         order = (H2H, COMMON, NEXT, OPP_PCT, TOTAL_WINS, RATING)
         return TitleRules(order, order)
@@ -100,7 +107,7 @@ def title_rules(conference: str | None, year: int) -> TitleRules:
     if c in ("American Athletic", "Conference USA", "Mountain West"):
         return TitleRules(_THEN_RANKINGS, _THEN_RANKINGS, HOSTED)
     if c == "Mid-American":
-        return TitleRules(_POWER_ORDER, _POWER_ORDER)   # Ford Field, Detroit
+        return TitleRules(_POWER_ORDER, _POWER_ORDER, ELIMINATE)   # Ford Field, Detroit
     return TitleRules((H2H, RATING), (H2H, RATING))
 
 

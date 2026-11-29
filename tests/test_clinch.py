@@ -189,6 +189,58 @@ def test_the_seats_are_the_ones_the_kernel_sends():
     assert checked
 
 
+# The 2026 Big Ten before its last two games, Indiana-Purdue and
+# Oregon-Washington, as winner>loser.
+BIG_TEN_2026 = [
+    'USC>Rutgers', 'UCLA>Purdue', 'Indiana>Northwestern', 'UCLA>Maryland',
+    'Iowa>Michigan', 'Nebraska>Michigan State', 'Ohio State>Illinois',
+    'Wisconsin>Penn State', 'Oregon>USC', 'Minnesota>Washington', 'Purdue>Illinois',
+    'Ohio State>Iowa', 'Minnesota>Michigan', 'Nebraska>Maryland',
+    'Northwestern>Penn State', 'Indiana>Rutgers', 'USC>Washington',
+    'Wisconsin>Michigan State', 'Illinois>Michigan State', 'Indiana>Nebraska',
+    'Ohio State>Maryland', 'UCLA>Oregon', 'USC>Penn State', 'Purdue>Minnesota',
+    'Iowa>Washington', 'Ohio State>Indiana', 'Rutgers>Maryland', 'Michigan>Penn State',
+    'Northwestern>Michigan State', 'Oregon>Nebraska', 'Washington>Purdue',
+    'UCLA>Wisconsin', 'Illinois>Oregon', 'Indiana>Michigan', 'Minnesota>Iowa',
+    'Northwestern>Rutgers', 'UCLA>Michigan State', 'Wisconsin>USC',
+    'Indiana>Minnesota', 'Iowa>Wisconsin', 'Illinois>Maryland', 'Washington>Nebraska',
+    'Oregon>Northwestern', 'Penn State>Purdue', 'Michigan>Rutgers', 'USC>Ohio State',
+    'Illinois>Nebraska', 'Michigan State>Michigan', 'UCLA>Minnesota',
+    'Iowa>Northwestern', 'Oregon>Ohio State', 'Maryland>Purdue',
+    'Penn State>Washington', 'Wisconsin>Rutgers', 'Indiana>USC', 'Iowa>Purdue',
+    'Maryland>Wisconsin', 'Washington>Michigan State', 'Ohio State>Northwestern',
+    'Oregon>Michigan', 'Penn State>Minnesota', 'Nebraska>Rutgers', 'UCLA>Illinois',
+    'Iowa>Illinois', 'Michigan>UCLA', 'Oregon>Michigan State',
+    'Minnesota>Northwestern', 'Nebraska>Ohio State', 'Rutgers>Penn State',
+    'Wisconsin>Purdue', 'USC>Maryland', 'Washington>Indiana', 'Iowa>Nebraska',
+    'Penn State>Maryland', 'Northwestern>Illinois', 'Ohio State>Michigan',
+    'Michigan State>Rutgers', 'USC>UCLA', 'Wisconsin>Minnesota',
+]
+
+
+def test_a_team_two_tied_teams_finish_ahead_of_is_out_for_both_spots():
+    # If Indiana and Oregon both win, Indiana, Iowa, Oregon and UCLA finish
+    # 7-2. Against Michigan, the one opponent all four played, UCLA is 0-1
+    # with three teams level ahead of it, which puts it out for both spots.
+    # Oregon takes the first on its win at Ohio State and Iowa the second over
+    # Indiana. Brought back for the second spot, UCLA made it a three-team
+    # tie that Indiana won on common opponents, and the page said Indiana only
+    # had to win.
+    done = [tuple(g.split(">")) for g in BIG_TEN_2026]
+    teams = {t for g in done for t in g}
+    rules = CR.title_rules("Big Ten", 2026)
+    left = [(13, "Indiana", "Purdue"), (13, "Oregon", "Washington")]
+    race = Race(teams, done, left, rules=rules)
+    assert race.this_week("Indiana", 13) == [[("Indiana", "Purdue"), ("Washington", "Oregon")]]
+    assert race.this_week("Oregon", 13) == [[("Indiana", "Purdue"), ("Oregon", "Washington")]]
+    # The kernel sends the same two.
+    both = Race(teams, done + [("Indiana", "Purdue"), ("Oregon", "Washington")], [],
+                rules=rules)
+    want = {both.ix["Oregon"], both.ix["Iowa"]}
+    assert [set(s) for s in both._seats(both.ix["Iowa"])] == [want]
+    assert kernel_pair(both, random.Random(1), None) == want
+
+
 def test_every_scenario_clinches_whatever_else_happens():
     rng = random.Random(11)
     checked = 0
