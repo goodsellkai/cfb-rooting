@@ -493,6 +493,7 @@ input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
 .when .live { color: var(--up); }
 .when .tv { display: block; }
 .when .opp { display: none; }
+.when .ttl { display: block; color: var(--ink-2); font-weight: 700; }
 .game:not(.open) .when .tv { display: none; }
 .game .side {
   grid-column: 2 / 5; display: grid; grid-template-columns: subgrid;
@@ -833,6 +834,7 @@ ol.stakes { list-style: none; margin: 2px 0 0; padding: 0; font-stretch: 88%; ma
 .stakes .match i { font-style: normal; font-size: 12.5px; color: var(--muted); }
 .stakes .kick { font-size: 13px; color: var(--muted); }
 .stakes .kick.on { color: var(--ink); font-weight: 650; }
+.stakes .ttlk b { display: block; color: var(--ink-2); font-weight: 650; }
 .stakes .stake { display: flex; align-items: center; justify-content: flex-end; gap: 9px; }
 .stakes .barline { display: block; width: 72px; height: 6px; }
 .stakes .barline i { display: block; height: 100%; background: var(--ink-2); }
@@ -846,6 +848,7 @@ ol.stakes { list-style: none; margin: 2px 0 0; padding: 0; font-stretch: 88%; ma
 .st { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .st img { width: 18px; height: 18px; object-fit: contain; flex: none; }
 .stakes .st a { color: var(--ink); font-weight: 650; text-decoration: none; }
+.stakes .st small { font-size: 11.5px; color: var(--muted); margin-left: -2px; }
 .stakes .st a:hover { text-decoration: underline; }
 .stb { display: inline-block; width: 56px; height: 6px; }
 .stb i { display: block; height: 100%; border-radius: 0 2px 2px 0; background: var(--chart); }

@@ -144,7 +144,7 @@ class Store:
         if not n or not week:
             return
         back = before_week(state, week)
-        if not back.remaining_games:
+        if not any(g["status"] == 0 for g in back.games):
             return
         league = run_league(back, SimConfig(n_sims=n, batch_size=min(50_000, n),
                                             seed=SEED + 1))
@@ -158,8 +158,7 @@ class Store:
         back = self.replay_state
         res = self.replay.for_team(team_idx)
         guide = build_guide(back, res, primary="make_playoff", week=None)
-        done = {g["game_id"]: g for g in self.season.games
-                if g["completed"] and not g["is_ccg"]}
+        done = {g["game_id"]: g for g in self.season.games if g["completed"]}
 
         def finished(entries):
             out = []
@@ -212,7 +211,7 @@ store = Store()
 # the p-values and the counts behind them, never reaches the screen, and
 # sending it costs more than everything else on the page put together.
 GAME_KEYS = ("home", "away", "home_idx", "away_idx", "week", "neutral",
-             "p_home_win", "start_date", "time_set", "broadcast")
+             "p_home_win", "start_date", "time_set", "broadcast", "title_game")
 SWING_KEYS = ("p_if_home", "p_if_away", "delta", "lo", "hi", "home",
               "sig_week", "sig_all", "reliable")
 # The rounds of the bracket are odds a team page shows, not measures it
@@ -259,13 +258,17 @@ def _clean(obj):
 def _season_payload(s: SeasonState) -> dict:
     played = len([g for g in s.games if g["status"] != 0 and not g["is_ccg"]])
     remaining = len(s.remaining_games)
-    weeks = sorted({g["week"] for g in s.games if not g["is_ccg"]})
+    weeks = sorted({g["week"] for g in s.games})
+    # Weeks of nothing but title games, which the page names as such.
+    title_weeks = [w for w in weeks
+                   if all(g["is_ccg"] for g in s.games if g["week"] == w)]
     diag = s.diagnostics
     return _clean({
         "year": s.year,
         "current_week": s.current_week(),
         "default_week": s.default_week(),
         "weeks": weeks,
+        "title_weeks": title_weeks,
         "games_played": played,
         "games_remaining": remaining,
         "rating_label": s.rating_label,

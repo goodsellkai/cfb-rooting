@@ -421,7 +421,7 @@ def _title_game_pair(members, n_m, cwins, closses, wins, score, div_id, n_div,
 def simulate_batch(n_sims, sims_per_chunk, seed,
                    rating, conf_id, div_id, is_fbs,
                    g_home, g_away, g_neutral, g_conf, g_status, g_hpts, g_apts,
-                   remaining_idx,
+                   remaining_idx, ccg_open,
                    conf_teams_ptr, conf_teams, conf_games_ptr, conf_games,
                    conf_has_ccg, conf_crowns, conf_n_div, conf_is_power,
                    conf_fixed_ccg,
@@ -998,9 +998,14 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                     reached[k] = 0
 
             # 8. Outputs, recorded for every team, since one set of
-            # simulations answers for all of them.
+            # simulations answers for all of them. A title game whose two
+            # teams are set is one more game: the column says the home team
+            # won it.
             for k in range(n_rem):
                 out_hw[s, k] = 1 if winner[remaining_idx[k]] == 1 else 0
+            for k in range(ccg_open.shape[0]):
+                cf = ccg_open[k]
+                out_hw[s, n_rem + k] = 1 if ccg_w[cf] == conf_fixed_ccg[cf, 0] else 0
 
             max_w = h_wins.shape[2] - 1
             max_r = h_rank.shape[2] - 1

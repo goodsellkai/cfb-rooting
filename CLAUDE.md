@@ -95,6 +95,16 @@ section that stays on screen after the app loads and is what crawlers read.
   latest week's results aside and `run_replay()` simulates from there, so a
   finished game gets the same two numbers an upcoming one has. Older weeks are
   not replayed; with Include played on, the page shows their scores only.
+- **A set title game is a game to root for.** Once both sides are known,
+  `kernel_inputs()` gives it a win chance and its conference's name
+  (`ccg_open`, `ccg_games`), and the kernel records its result as one more
+  column after the regular games, so it gets a guide row, a slate place and a
+  stake like any other. `default_week` counts it, so championship week is a
+  week of its own, and `before_week()` sets it aside once played. That week
+  the front page and This week rank games by playoff spots and first-round
+  byes together (`Stakes.week(byes=True)`): the SEC and ACC games of 2026
+  moved byes and almost no spots, and ranked by spots alone they looked
+  like nothing.
 - **The kernel is compiled and cached by source hash.** Editing anything under
   `sim/` invalidates it and costs a minute and a half on the next run.
 - **Every published number passes a guard.** `export.py` refuses to publish if the

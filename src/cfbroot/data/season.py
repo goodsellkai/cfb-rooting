@@ -154,6 +154,11 @@ class KernelInputs:
     g_apts: np.ndarray
 
     remaining_idx: np.ndarray          # indices into g_* that get simulated
+    # Title games whose two teams are set and that are still to play: their
+    # conferences, and the games themselves in the same order. The kernel
+    # records each one's result like any game left.
+    ccg_open: np.ndarray
+    ccg_games: list
 
     conf_teams_ptr: np.ndarray         # CSR over conferences -> team indices
     conf_teams: np.ndarray
@@ -287,11 +292,11 @@ class SeasonState:
 
         current_week() can land on a week with only a Monday game left.
         """
+        # Title games count, so that their week is this week until they are
+        # played, rather than the Army-Navy week after it.
         totals: dict[int, int] = {}
         pending: dict[int, int] = {}
         for g in self.games:
-            if g["is_ccg"]:
-                continue
             totals[g["week"]] = totals.get(g["week"], 0) + 1
             if g["status"] == TO_SIMULATE:
                 pending[g["week"]] = pending.get(g["week"], 0) + 1
@@ -386,6 +391,18 @@ class SeasonState:
                 conf_ccg_pts[ci] = (g["home_points"], g["away_points"])
                 conf_ccg_home[ci] = 0.0 if g["neutral"] else 1.0
 
+        ccg_open, ccg_games = [], []
+        for g in self.games:
+            ci = self.teams[g["home_idx"]].conf_idx
+            if (g["is_ccg"] and g["status"] == TO_SIMULATE and ci >= 0
+                    and tuple(conf_fixed[ci, :2]) == (g["home_idx"], g["away_idx"])):
+                g["pwin_home"] = float(win_probability(
+                    rating[g["home_idx"]], rating[g["away_idx"]], g["neutral"], p))
+                g["title"] = self.conferences[ci].name
+                ccg_open.append(ci)
+                ccg_games.append(g)
+        ccg_open = np.array(ccg_open, dtype=np.int32)
+
         conf_tb2 = np.array([CR.step_row(c.tb_two) for c in self.conferences]
                             or np.zeros((0, CR.N_STEPS)), dtype=np.int8).reshape(-1, CR.N_STEPS)
         conf_tbm = np.array([CR.step_row(c.tb_multi) for c in self.conferences]
@@ -436,7 +453,7 @@ class SeasonState:
             rating=rating, conf_id=conf_id, div_id=div_id, is_fbs=is_fbs,
             g_home=g_home, g_away=g_away, g_neutral=g_neutral, g_conf=g_conf,
             g_pwin=g_pwin, g_status=g_status, g_hpts=g_hpts, g_apts=g_apts,
-            remaining_idx=remaining_idx,
+            remaining_idx=remaining_idx, ccg_open=ccg_open, ccg_games=ccg_games,
             conf_teams_ptr=conf_teams_ptr, conf_teams=conf_teams,
             conf_games_ptr=conf_games_ptr, conf_games=conf_games,
             conf_has_ccg=conf_has_ccg, conf_crowns=conf_crowns, conf_n_div=conf_n_div,
@@ -462,9 +479,9 @@ class SeasonState:
 # Building a SeasonState from raw payloads
 
 def last_played_week(state: SeasonState) -> int:
-    """The latest week with a result in it, or 0 before the season starts."""
-    weeks = [g["week"] for g in state.games
-             if g["completed"] and not g["is_ccg"]]
+    """The latest week with a result in it, title games included, or 0
+    before the season starts."""
+    weeks = [g["week"] for g in state.games if g["completed"]]
     return max(weeks) if weeks else 0
 
 
@@ -478,12 +495,19 @@ def before_week(state: SeasonState, week: int) -> SeasonState:
     games = []
     for g in state.games:
         g = dict(g)
-        if g["week"] >= week and g["completed"] and not g["is_ccg"]:
+        if g["week"] >= week and g["completed"]:
             g["status"] = TO_SIMULATE
             g["completed"] = False
             g["home_points"] = g["away_points"] = None
         games.append(g)
-    return dataclasses.replace(state, games=games, diagnostics=None)
+    # A title game set aside is still set: the same two teams, to play.
+    conferences = [dataclasses.replace(c, fixed_ccg=(c.fixed_ccg[0], c.fixed_ccg[1], TO_SIMULATE))
+                   if c.fixed_ccg is not None and any(
+                       g["is_ccg"] and g["status"] == TO_SIMULATE
+                       and (g["home_idx"], g["away_idx"]) == c.fixed_ccg[:2] for g in games)
+                   else c for c in state.conferences]
+    return dataclasses.replace(state, games=games, conferences=conferences,
+                               diagnostics=None)
 
 
 def _stamp(value: str | None) -> dt.datetime | None:

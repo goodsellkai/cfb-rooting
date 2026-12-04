@@ -134,6 +134,9 @@ class GameLeverage:
             "week": self.week, "start_date": self.start_date,
             "time_set": self.game.get("time_set", True),
             "broadcast": self.game.get("broadcast", ""),
+            # A title game names its conference, which a page says in place
+            # of the week.
+            "title_game": self.game.get("title") or False,
             "neutral": self.neutral,
             "p_home_win": self.p_home_win,
             "is_own_game": self.is_own_game,

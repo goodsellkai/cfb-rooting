@@ -1,5 +1,7 @@
 """Data normalisation and the outcome model."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -246,6 +248,42 @@ def test_a_bowl_game_is_not_mistaken_for_a_title_game():
     s = _season_with_note("Rose Bowl")
     assert sum(g["is_ccg"] for g in s.games) == 0
     assert s.conferences[0].fixed_ccg is None
+
+
+def test_a_set_title_game_is_one_more_game_to_root_for():
+    # Its result is recorded like any game left, so every team's guide can
+    # say what it is worth; the home side wins the conference exactly when
+    # it wins the game.
+    from cfbroot.config import METRIC_NAMES, SimConfig
+    from cfbroot.sim import run_league
+    s = _season_with_note("Test Conf Championship")
+    league = run_league(s, SimConfig(n_sims=2_000, batch_size=2_000, seed=3))
+    g = league.game_keys[-1]
+    assert g["is_ccg"] and g["title"] == "Test Conf" and 0 < g["pwin_home"] < 1
+    k = len(league.game_keys) - 1
+    home = int(list(league.fbs_idx).index(g["home_idx"]))
+    won = league.cond_counts[k, METRIC_NAMES.index("win_conference"), home]
+    assert 0 < league.n_home_wins[k] < 2_000 and won == league.n_home_wins[k]
+    assert s.default_week() == 5            # the regular game comes first
+    rest = dataclasses.replace(s, games=[dict(x, status=HOME_WON, completed=True,
+                                              home_points=7, away_points=3)
+                                         if not x["is_ccg"] else x for x in s.games])
+    assert rest.default_week() == 14        # then the title game's week
+
+
+def test_the_title_games_are_set_aside_to_value_them_once_played():
+    from cfbroot.data.season import before_week, last_played_week
+    s = _season_with_note("Test Conf Championship")
+    played = [dict(x, status=HOME_WON, completed=True, home_points=24, away_points=17)
+              for x in s.games]
+    s = dataclasses.replace(s, games=played, conferences=[
+        dataclasses.replace(c, fixed_ccg=c.fixed_ccg[:2] + (HOME_WON,))
+        if c.fixed_ccg else c for c in s.conferences])
+    assert last_played_week(s) == 14
+    back = before_week(s, 14)
+    ccg = next(g for g in back.games if g["is_ccg"])
+    assert ccg["status"] == TO_SIMULATE and back.conferences[0].fixed_ccg[2] == TO_SIMULATE
+    assert back.kernel_inputs().ccg_open.size == 1
 
 
 def test_a_title_game_with_a_side_still_to_be_settled_is_not_played():

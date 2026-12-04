@@ -718,7 +718,8 @@ function fillWeeks() {
   sel.appendChild(all);
   for (const w of STATE.weeks) {
     const o = document.createElement("option");
-    o.value = String(w); o.textContent = "Week " + w;
+    o.value = String(w);
+    o.textContent = (STATE.title_weeks || []).includes(w) ? "Title games" : "Week " + w;
     sel.appendChild(o);
   }
   sel.value = String(STATE.default_week ?? STATE.current_week);
@@ -1280,7 +1281,7 @@ function render(newTeam) {
   renderRootList();
   renderLeague();
   $("weeklabel").textContent = selectedWeek() === null
-    ? "all remaining" : "week " + selectedWeek();
+    ? "all remaining" : weekName(selectedWeek());
   $("footmeta").textContent =
     `${STATE.year} week ${STATE.current_week}, `
     + `${RESULT.n_sims.toLocaleString()} simulated seasons`;
@@ -1354,13 +1355,28 @@ function kickoffOrder(g) {
 function whenHTML(g, done, opp = "") {
   const tv = g.broadcast ? esc(g.broadcast) : "";
   const live = liveOf(g);
-  const o = opp ? `<span class="opp">${opp}</span>` : "";
+  const o = (opp ? `<span class="opp">${opp}</span>` : "")
+    + (g.title_game ? `<span class="ttl">${esc(titleName(g))}</span>` : "");
   if (done) return `<div class="when">${o}<b>Final</b></div>`;
   if (isLive(live)) {
     return `<div class="when">${o}<b class="live">${esc(liveClock(live))}</b>`
       + `<span class="tv">${tv}</span></div>`;
   }
   return `<div class="when">${o}<b>${esc(whenText(g, false))}</b><span class="tv">${tv}</span></div>`;
+}
+
+// The conferences as the strip under the masthead names them.
+const SHORT_CONF = { "American Athletic": "American", "Conference USA": "C-USA",
+                     "Mid-American": "MAC" };
+
+/** "Big Ten title game", for a game that is one. */
+function titleName(g) {
+  return g.title_game ? `${SHORT_CONF[g.title_game] || g.title_game} title game` : "";
+}
+
+/** How a week is named: "week 9", or "title games" for theirs. */
+function weekName(w) {
+  return (STATE.title_weeks || []).includes(w) ? "title games" : "week " + w;
 }
 
 function logo(idx, size) {
@@ -1640,20 +1656,21 @@ function needRowHTML(r, x, key, big) {
   const done = finalOf(g);
   const live = done ? null : liveOf(g);
   const wk = selectedWeek();
-  let when = `<b>Wk ${g.week}</b><small>${esc(whenText(g, false).replace(/,? time TBA$/, ""))}</small>`;
+  const wkb = g.title_game ? "Title" : `Wk ${g.week}`;
+  let when = `<b>${wkb}</b><small>${esc(whenText(g, false).replace(/,? time TBA$/, ""))}</small>`;
   let chance = `<span class="num nd-p">${pct(r.chance, 0)}</span>`;
   let state = "", past = null;
   if (done) {
     const us = r.home ? done.home : done.away, them = r.home ? done.away : done.home;
     const won = us > them;
-    when = `<b>Wk ${g.week}</b><small>Final</small>`;
+    when = `<b>${wkb}</b><small>Final</small>`;
     chance = `<span class="num nd-p res ${won ? "w" : "l"}">${won ? "W" : "L"} ${us}-${them}</span>`;
     state = won ? " won" : " lost";
     past = won ? "win" : "loss";
   } else if (isLive(live)) {
     const q = liveWin(g, live);
     const us = r.home ? live.hp : live.ap, them = r.home ? live.ap : live.hp;
-    when = `<b>Wk ${g.week}</b><small class="live">${esc(liveClock(live))}, ${us}-${them}</small>`;
+    when = `<b>${wkb}</b><small class="live">${esc(liveClock(live))}, ${us}-${them}</small>`;
     if (q != null) chance = `<span class="num nd-p">${pct(r.home ? q : 1 - q, 0)}</span>`;
   }
   const tag = big ? `<span class="nd-tag">Biggest game</span>` : "";
@@ -1662,8 +1679,9 @@ function needRowHTML(r, x, key, big) {
       <span class="nd-opp"><i class="at">${r.where}</i><span class="who" data-team="${r.opp}">${logo(r.opp, 18)}${pollTag(r.opp)}<b>${esc(r.name)}</b>${recTag(r.opp)}</span>${tag}</span>
       ${chance}`;
   if (!x) return head + "</div>";
-  const label = r.rare ? `Week ${g.week} ${r.where} ${r.name}: ${pctOf(r.rare === "lose" ? r.win : r.lose, key)} after a ${r.rare === "lose" ? "win" : "loss"}`
-    : `Week ${g.week} ${r.where} ${r.name}: ${pctOf(r.win, key)} after a win, ${pctOf(r.lose, key)} after a loss`;
+  const named = g.title_game ? titleName(g) : `Week ${g.week}`;
+  const label = r.rare ? `${named} ${r.where} ${r.name}: ${pctOf(r.rare === "lose" ? r.win : r.lose, key)} after a ${r.rare === "lose" ? "win" : "loss"}`
+    : `${named} ${r.where} ${r.name}: ${pctOf(r.win, key)} after a win, ${pctOf(r.lose, key)} after a loss`;
   return head + dumbbellHTML(r.lose, r.win, x, key, { rare: r.rare, past, label }) + "</div>";
 }
 
@@ -1729,7 +1747,9 @@ function seedsHTML(seeds) {
 function renderNeeds() {
   const key = METRIC;
   const rows = needRows(key);
-  const tg = titleGame(key);
+  // Once the title game is set it is one of the team's games, with an
+  // opponent and a kickoff, and the row standing in for it goes.
+  const tg = rows.some(r => r.g.title_game) ? null : titleGame(key);
   const panel = $("needs");
   if (!rows.length && !tg) { panel.hidden = true; return; }
   panel.hidden = false;

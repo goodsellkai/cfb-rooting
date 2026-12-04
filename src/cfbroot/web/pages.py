@@ -58,6 +58,33 @@ _SHORT_CONF = {"American Athletic": "American", "Conference USA": "C-USA",
                "Mid-American": "MAC"}
 
 
+def is_title_week(state, week) -> bool:
+    """Whether ``week`` holds the conference title games and nothing else."""
+    games = [g for g in state.games if g["week"] == week]
+    return bool(games) and all(g["is_ccg"] for g in games)
+
+
+def week_name(state, week) -> str:
+    """How a page names a week: "week 9", or "championship week"."""
+    return "championship week" if is_title_week(state, week) else f"week {week}"
+
+
+def week_games(state, week) -> str:
+    """A week's games, as a page names them."""
+    return "title games" if is_title_week(state, week) else f"week {week} games"
+
+
+def played_through(state) -> int:
+    """The last week whose games are all in. While the title games are still
+    to play that is the week before them, though only Army-Navy is left on
+    the schedule after them."""
+    week = state.current_week() - 1
+    for g in state.games:
+        if g["is_ccg"] and not g["completed"]:
+            week = min(week, g["week"] - 1)
+    return week
+
+
 def subnav(teams) -> str:
     """Links to every page beyond a team's guide, for the strip under the
     masthead. The paths are from the site root; the build rewrites them for
@@ -207,13 +234,13 @@ def _head(title, description, url, extra="", ld=None, card=None, card_alt="",
 
 
 def home_questions(state, n_sims, race=()):
-    week = state.current_week()
+    week = state.default_week() or state.current_week()
     leader = (f"{race[0][0]} at {_pct(race[0][1])}, then "
               + ", ".join(f"{t} at {_pct(o)}" for t, o in race[1:3])
               if race else "")
     return [
         ("Which games should I root for this week?",
-         f"Pick your team to see every week {week} game ranked by its effect "
+         f"Pick your team to see the {week_games(state, week)}, each ranked by its effect "
          f"on your team's playoff odds, from {_sims(n_sims)} simulated "
          f"seasons. The most important game is often one your team is not "
          f"playing in."),
@@ -233,9 +260,9 @@ def home_questions(state, n_sims, race=()):
 
 
 def home_head(state, n_sims, race=(), card=None):
-    week = state.current_week()
+    week = state.default_week() or state.current_week()
     desc = (f"College Football Playoff odds for all 138 teams, and which "
-            f"week {week} games move them. Every remaining {state.year} game "
+            f"{week_games(state, week)} move them. Every remaining {state.year} game "
             f"scored on {_sims(n_sims)} simulated seasons.")
     title = (f"College Football Playoff odds {state.year} and who to root for "
              f"| {SITE_NAME}")
@@ -656,7 +683,7 @@ def team_questions(state, team, payload, week, plain=False):
     race = clinch_question(state, team, week, name)
     if race:
         out.append(race)
-    out.append((f"Who should {school} fans root for in week {week}?", rooting))
+    out.append((f"Who should {school} fans root for in {week_name(state, week)}?", rooting))
     if hardest:
         out.append((f"What is {school}'s toughest game left?", hardest))
     if h["make_playoff"]["p"] >= 0.005:
@@ -708,7 +735,7 @@ def team_writeup(state, team, payload, week):
 
     lead = (f"<p>{school} is {w}-{l}"
             + (f" ({cw}-{cl} in the {conf})" if cw + cl else "")
-            + f" through week {state.current_week() - 1} of the {state.year} "
+            + f" through week {played_through(state)} of the {state.year} "
             f"season. It makes the College Football Playoff in "
             f"{_pct(h['make_playoff']['p'])} of {_sims(payload['n_sims'])} "
             f"simulated seasons"
@@ -736,11 +763,11 @@ def team_writeup(state, team, payload, week):
         lines = "\n".join(
             f"<li>{_link(a, fbs)} over {_link(b, fbs)}, worth "
             f"{_pct(d, 2)}</li>" for a, b, d in roots)
-        rooting = (f"<h2>Who {school} fans should root for in week {week}</h2>\n"
-                   f"<p>The week {week} games that move {school}'s playoff "
+        rooting = (f"<h2>Who {school} fans should root for in {week_name(state, week)}</h2>\n"
+                   f"<p>The {week_games(state, week)} that move {school}'s playoff "
                    f"odds the most.</p>\n<ul>{lines}</ul>")
     else:
-        rooting = (f"<h2>Who {school} fans should root for in week {week}</h2>\n"
+        rooting = (f"<h2>Who {school} fans should root for in {week_name(state, week)}</h2>\n"
                    f"<p>No other game this week has a significant effect on "
                    f"{school}'s playoff odds.</p>")
 
@@ -776,7 +803,7 @@ def team_writeup(state, team, payload, week):
 
     faq = _faq_html(team_questions(state, team, payload, week))
     return f"""<h1>{school} playoff odds and who to root for</h1>
-<p class="foot">Updated {day}, after week {state.current_week() - 1}.</p>
+<p class="foot">Updated {day}, after week {played_through(state)}.</p>
 {lead}
 {rooting}
 {schedule}
@@ -833,7 +860,7 @@ played through the 12-team bracket. <a href="how-it-works/">Methodology</a></spa
 
 <div class="boards">
   <div>
-    <h2>The race, week {week}</h2>
+    <h2>The race, {week_name(state, state.default_week() or week)}</h2>
     <ol class="race">
 {top}
     </ol>
@@ -912,7 +939,7 @@ def teams_body(state, teams, odds=()):
                 f'<th>Team</th><th class="num">Makes the playoff</th></tr></thead>\n'
                 f'<tbody>{rows}</tbody></table>\n</section>\n')
     return f"""<h1>Playoff odds for every FBS team</h1>
-<p class="foot">Updated after week {state.current_week() - 1} of the {state.year} season.</p>
+<p class="foot">Updated after week {played_through(state)} of the {state.year} season.</p>
 <div class="confs">
 {out}</div>
 <p><a href="../">Back to the guide</a></p>"""
@@ -943,24 +970,33 @@ class Stakes:
             if ph is None or pa is None:
                 continue
             row = self.games.setdefault((g["week"], g["home"], g["away"]),
-                                        {"game": g, "spots": 0.0, "teams": []})
+                                        {"game": g, "spots": 0.0, "byes": 0.0, "teams": []})
             row["spots"] += abs(ph - pa) / 2
-            row["teams"].append((school, ph - pa))
+            # The four byes too, which is most of what a title game between
+            # two teams already in decides.
+            b = (g.get("swings") or {}).get("top4_seed") or {}
+            bh, ba = b.get("p_if_home"), b.get("p_if_away")
+            bye = (bh - ba) if bh is not None and ba is not None else 0.0
+            row["byes"] += abs(bye) / 2
+            row["teams"].append((school, ph - pa, bye))
 
-    def week(self, week, expected=False) -> list:
+    def week(self, week, expected=False, byes=False) -> list:
         """That week's games, the one moving most of the field first.
         ``None`` for every week left. Each row's ``value`` is what is shown:
         the places that change hands between the two results, or with
         ``expected`` the places the game is expected to move, which is that
         times 2p(1-p). A result all but settled moves almost nothing however
-        much its upset would."""
+        much its upset would. With ``byes`` the first-round byes count as
+        places too, and a team is listed by what it has riding on either."""
         rows = [r for (w, _, _), r in self.games.items()
                 if week is None or w == week]
         for r in rows:
-            r["teams"].sort(key=lambda t: -abs(t[1]))
+            r["teams"].sort(key=lambda t: -(abs(t[1]) + (abs(t[2]) if byes else 0.0)))
             p = r["game"].get("p_home_win")
             p = 0.5 if p is None else p
-            r["value"] = r["spots"] * 2 * p * (1 - p) if expected else r["spots"]
+            places = r["spots"] + (r["byes"] if byes else 0.0)
+            r["value"] = places * 2 * p * (1 - p) if expected else places
+            r["with_byes"] = byes
         return sorted(rows, key=lambda r: (-r["value"], r["game"]["week"],
                                            r["game"]["home"]))
 
@@ -1019,17 +1055,26 @@ def _kick_html(g) -> str:
 PLAYOFF_STAKE = "Playoff places that change hands between its two results"
 EXPECTED_STAKE = ("Playoff places the game is expected to move: what changes "
                   "hands between its two results, weighted by how likely each is")
+EXPECTED_BYES = ("Playoff places and first-round byes the game is expected to "
+                 "move: what changes hands between its two results, weighted "
+                 "by how likely each is")
 
 
-def _stake_chip(name, d, logos, fbs, depth, metric="playoff"):
+def _stake_chip(name, d, logos, fbs, depth, metric="playoff", bye=None):
     """A team with something on a game: the gap between its odds after the
-    two results, as a bar on a 0 to 100 point scale and as a number."""
+    two results, as a bar on a 0 to 100 point scale and as a number. With
+    ``bye``, a team whose bye odds ride on it more than its playoff odds is
+    shown by those, and says so."""
     art = (f'<img src="{html.escape(logos[name])}" alt="" width="18" height="18">'
            if logos.get(name) else "")
+    if bye is not None and abs(bye) > abs(d):
+        d, metric, tag = bye, "bye", '<small>bye</small>'
+    else:
+        tag = ""
     gap = 100 * abs(d)
     return (f'<span class="st" title="{html.escape(name)}: {gap:.1f} points of '
             f'{metric} odds ride on this game">{art}{_team_link(name, fbs, depth)}'
-            f'<b>{gap:.1f}</b>'
+            f'<b>{gap:.1f}</b>{tag}'
             f'<span class="stb"><i style="width:{max(gap, 1.5):.1f}%"></i></span></span>')
 
 
@@ -1047,14 +1092,27 @@ def _stake_row(row, logos, fbs, best, depth, pos, detail, weeks=False,
     width = max(2, round(100 * value / best)) if best else 2
     most = ""
     if detail:
-        chips = "".join(_stake_chip(name, d, logos, fbs, depth, metric)
-                        for name, d in row["teams"][:3] if abs(d) >= 0.0005)
+        byes = row.get("with_byes")
+        chips = "".join(_stake_chip(name, d, logos, fbs, depth, metric,
+                                    bye if byes else None)
+                        for name, d, bye in row["teams"][:3]
+                        if max(abs(d), abs(bye) if byes else 0.0) >= 0.0005)
         if chips:
             most = f'<span class="most"><span class="mk">Most at stake</span>{chips}</span>'
-    # A list across several weeks says which week each game is in; the
-    # kickoff on its own names only a day.
-    kick = (f'<span class="when"><span class="wk">Week {g["week"]}</span>'
-            f'{_kick_html(g)}</span>' if weeks else _kick_html(g))
+    # A list across several weeks says which week each game is in, and a
+    # title game says which one it is; the kickoff on its own names only a
+    # day.
+    title = g.get("title_game")
+    if title:
+        # Inside the kickoff's own cell, so every layout places it as one.
+        kick = (f'<span class="kick ttlk"><b>'
+                f'{html.escape(_SHORT_CONF.get(title, title))} title game</b>'
+                f'{_kick_html(g)}</span>')
+    elif weeks:
+        kick = (f'<span class="when"><span class="wk">Week {g["week"]}</span>'
+                f'{_kick_html(g)}</span>')
+    else:
+        kick = _kick_html(g)
     return (f'<li><span class="pos">{pos}</span>'
             f'<span class="match">{side(g["away"])}<i>{where}</i>{side(g["home"])}</span>'
             f'{kick}'
@@ -1082,42 +1140,61 @@ def _stakes_head(value, when="Kickoff") -> str:
 def _stakes_home(state, stakes) -> str:
     """The week's five biggest games, under the race on the front page."""
     week = state.default_week() or state.current_week()
-    rows = stakes.week(week, expected=True)[:5] if stakes else []
+    title = is_title_week(state, week)
+    rows = stakes.week(week, expected=True, byes=title)[:5] if stakes else []
     if not rows:
         return ""
     return f"""<section class="stakes-home">
-<h2>The games that matter most, week {week}</h2>
-{_stakes_head("Playoff spots expected to move")}
+<h2>The games that matter most, {week_name(state, week)}</h2>
+{_stakes_head("Playoff spots and byes expected to move" if title else "Playoff spots expected to move")}
 <ol class="stakes">
 {_stakes_list(rows, state, 0, False, what=EXPECTED_STAKE)}
 </ol>
-<p class="foot"><a href="this-week/">Every week {week} game, ranked</a></p>
+<p class="foot"><a href="this-week/">{"What every title game decides" if is_title_week(state, week) else f"Every week {week} game, ranked"}</a></p>
 </section>"""
 
 
 def this_week_head(state, n_sims, card=None):
     week = state.default_week() or state.current_week()
-    title = (f"Week {week} college football rooting guide: playoff "
-             f"implications of every game")
-    desc = (f"Every week {week} game, ranked by how much it moves the "
-            f"{state.year} College Football Playoff race across "
-            f"{_sims(n_sims)} simulated seasons, and which teams have the "
-            f"most at stake in each.")
+    if is_title_week(state, week):
+        title = (f"Conference championship games {state.year}: what each "
+                 f"title game means for the playoff")
+        desc = (f"Every {state.year} conference title game, ranked by how much "
+                f"of the College Football Playoff field it moves across "
+                f"{_sims(n_sims)} simulated seasons, and which teams have the "
+                f"most riding on each.")
+    else:
+        title = (f"Week {week} college football rooting guide: playoff "
+                 f"implications of every game")
+        desc = (f"Every week {week} game, ranked by how much it moves the "
+                f"{state.year} College Football Playoff race across "
+                f"{_sims(n_sims)} simulated seasons, and which teams have the "
+                f"most at stake in each.")
     url = f"{SITE_URL}/this-week/"
     return _head(title, desc, url, card=card,
-                 card_alt=f"The games that matter most, week {week}",
+                 card_alt=f"The games that matter most, {week_name(state, week)}",
                  ld=[_page_ld(title, desc, url),
                      _crumbs([(SITE_NAME, SITE_URL + "/"),
-                              (f"Week {week}", url)])])
+                              (week_name(state, week).capitalize(), url)])])
 
 
 def this_week_body(state, n_sims, stakes):
     week = state.default_week() or state.current_week()
-    rows = stakes.week(week, expected=True) if stakes else []
-    listed = _stakes_list(rows, state, 1, True, what=EXPECTED_STAKE) if rows else ""
-    body = (f'{_stakes_head("Playoff spots expected to move")}\n'
+    title = is_title_week(state, week)
+    rows = stakes.week(week, expected=True, byes=title) if stakes else []
+    what = EXPECTED_BYES if title else EXPECTED_STAKE
+    listed = _stakes_list(rows, state, 1, True, what=what) if rows else ""
+    body = (f'{_stakes_head("Playoff spots and byes expected to move" if title else "Playoff spots expected to move")}\n'
             f'<ol class="stakes detail">\n{listed}\n</ol>' if rows
             else f"<p>No games left in week {week}.</p>")
+    if is_title_week(state, week):
+        return f"""<h1>What each title game means for the playoff</h1>
+<p class="lead">Every conference title game, ranked by how much of the 12-team
+field it is expected to move across {_sims(n_sims)} simulated seasons, with the
+teams that have the most riding on it. Each team's page has its odds after
+either result.</p>
+{body}
+<p><a href="../">Back to the guide</a></p>"""
     return f"""<h1>The games that matter most for the playoff, week {week}</h1>
 <p class="lead">Every week {week} game, ranked by how much of the 12-team field
 it is expected to move, across {_sims(n_sims)} simulated seasons.</p>
@@ -2626,7 +2703,7 @@ def conference_body(state, conf, rows, n_sims, pairs=None, stakes=None):
     others = " ".join(f'<a href="../{conf_slug(c)}/">{html.escape(c)}</a>'
                       for c in conferences(state.fbs_teams) if c != conf)
     return f"""<h1>The {html.escape(conf)} title race</h1>
-<p class="foot">Updated {now:%B} {now.day}, after week {state.current_week() - 1},
+<p class="foot">Updated {now:%B} {now.day}, after week {played_through(state)},
 from {_sims(n_sims)} simulated seasons.</p>
 {share}
 {table}

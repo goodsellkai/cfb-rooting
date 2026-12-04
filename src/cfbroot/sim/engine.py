@@ -165,7 +165,8 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
     nd_idx = nd.idx if nd is not None else -1
     fbs_idx = np.flatnonzero(ki.is_fbs).astype(np.int32)
     n_fbs = int(fbs_idx.size)
-    n_rem = int(ki.remaining_idx.size)
+    # The games still to play, then the title games whose teams are set.
+    n_rem = int(ki.remaining_idx.size) + int(ki.ccg_open.size)
 
     n_sims = int(cfg.n_sims)
     batch = int(min(cfg.batch_size, n_sims))
@@ -209,7 +210,7 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
             this, sims_per_chunk, int(cfg.seed) + b * 104729,
             ki.rating, ki.conf_id, ki.div_id, ki.is_fbs,
             ki.g_home, ki.g_away, ki.g_neutral, ki.g_conf, ki.g_status,
-            ki.g_hpts, ki.g_apts, ki.remaining_idx,
+            ki.g_hpts, ki.g_apts, ki.remaining_idx, ki.ccg_open,
             ki.conf_teams_ptr, ki.conf_teams, ki.conf_games_ptr, ki.conf_games,
             ki.conf_has_ccg, ki.conf_crowns, ki.conf_n_div, ki.conf_is_power,
             ki.conf_fixed_ccg, ki.conf_ccg_pts, ki.conf_ccg_home,
@@ -275,9 +276,10 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
         ccg_seasons=ccg_seasons, ccg_counts=ccg_counts,
         ccg_pairs={k: {"cols": conf_slots[k], "together": together[k],
                        "beat": beat[k]} for k in conf_slots},
-        remaining_sim_idx=ki.remaining_idx.copy(),
+        remaining_sim_idx=np.concatenate(
+            [ki.remaining_idx, np.full(ki.ccg_open.size, -1, dtype=np.int32)]),
         game_keys=[g for g in state.games
-                   if not g["is_ccg"] and g["status"] == 0],
+                   if not g["is_ccg"] and g["status"] == 0] + list(ki.ccg_games),
         names=[state.teams[int(t)].school for t in fbs_idx],
         elapsed=time.perf_counter() - t0,
         params=p, used_numba=kernels.HAVE_NUMBA)
