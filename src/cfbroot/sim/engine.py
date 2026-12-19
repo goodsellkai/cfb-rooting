@@ -105,6 +105,11 @@ class LeagueResults:
     remaining_sim_idx: np.ndarray
     game_keys: list
     names: list[str]                 # school per column
+    # The real field by seed, once it is set, and how often seed i met seed
+    # j in each round (4: first round to final) and beat it.
+    seeds: list | None = None
+    path_meet: np.ndarray | None = None
+    path_beat: np.ndarray | None = None
 
     elapsed: float = 0.0
     params: ModelParams | None = None
@@ -165,8 +170,10 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
     nd_idx = nd.idx if nd is not None else -1
     fbs_idx = np.flatnonzero(ki.is_fbs).astype(np.int32)
     n_fbs = int(fbs_idx.size)
-    # The games still to play, then the title games whose teams are set.
-    n_rem = int(ki.remaining_idx.size) + int(ki.ccg_open.size)
+    # The games still to play, then the title games whose teams are set,
+    # then the playoff games whose teams are set.
+    n_rem = (int(ki.remaining_idx.size) + int(ki.ccg_open.size)
+             + int(ki.cfp_open.size))
 
     n_sims = int(cfg.n_sims)
     batch = int(min(cfg.batch_size, n_sims))
@@ -187,6 +194,10 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
     h_seed = np.zeros((n_chunks, n_fbs, MAX_SEED + 1), dtype=np.int64)
     h_rank = np.zeros((n_chunks, n_fbs, n_fbs + 1), dtype=np.int64)
     h_rec = np.zeros((n_chunks, n_fbs, MAX_WINS + 1, N_METRICS), dtype=np.int64)
+    # Once the real field is seeded: who meets whom, by seed and round, and
+    # who wins those meetings.
+    h_meet = np.zeros((n_chunks, MAX_SEED, 4, MAX_SEED), dtype=np.int64)
+    h_beat = np.zeros((n_chunks, MAX_SEED, 4, MAX_SEED), dtype=np.int64)
     ccg_seasons = np.zeros((n_fbs, 3), dtype=np.int64)
     ccg_counts = np.zeros((n_fbs, 3, N_METRICS), dtype=np.int64)
     # The title game pairings, by conference, in FBS columns.
@@ -211,6 +222,7 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
             ki.rating, ki.conf_id, ki.div_id, ki.is_fbs,
             ki.g_home, ki.g_away, ki.g_neutral, ki.g_conf, ki.g_status,
             ki.g_hpts, ki.g_apts, ki.remaining_idx, ki.ccg_open,
+            ki.fix_seeds, ki.slot_won, ki.cfp_open, ki.cfp_home,
             ki.conf_teams_ptr, ki.conf_teams, ki.conf_games_ptr, ki.conf_games,
             ki.conf_has_ccg, ki.conf_crowns, ki.conf_n_div, ki.conf_is_power,
             ki.conf_fixed_ccg, ki.conf_ccg_pts, ki.conf_ccg_home,
@@ -236,7 +248,8 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
             p.worst_loss_boost, p.worst_loss_scale,
             p.best_win_boost, p.best_win_scale, ki.h2h_depth,
             p.n_byes, bid_rule, fmt.champion_byes, nd_idx,
-            out_hw, out_metrics, h_wins, h_made, h_seed, h_rank, h_rec)
+            out_hw, out_metrics, h_wins, h_made, h_seed, h_rank, h_rec,
+            h_meet, h_beat)
 
         hw = out_hw[:this]
         mt = out_metrics[:this]
@@ -277,9 +290,13 @@ def run_league(state: SeasonState, cfg: SimConfig | None = None,
         ccg_pairs={k: {"cols": conf_slots[k], "together": together[k],
                        "beat": beat[k]} for k in conf_slots},
         remaining_sim_idx=np.concatenate(
-            [ki.remaining_idx, np.full(ki.ccg_open.size, -1, dtype=np.int32)]),
+            [ki.remaining_idx,
+             np.full(ki.ccg_open.size + ki.cfp_open.size, -1, dtype=np.int32)]),
         game_keys=[g for g in state.games
-                   if not g["is_ccg"] and g["status"] == 0] + list(ki.ccg_games),
+                   if not g["is_ccg"] and g["status"] == 0]
+        + list(ki.ccg_games) + list(ki.cfp_games),
+        seeds=[int(t) for t in ki.fix_seeds] if ki.fix_seeds[0] >= 0 else None,
+        path_meet=h_meet.sum(axis=0), path_beat=h_beat.sum(axis=0),
         names=[state.teams[int(t)].school for t in fbs_idx],
         elapsed=time.perf_counter() - t0,
         params=p, used_numba=kernels.HAVE_NUMBA)

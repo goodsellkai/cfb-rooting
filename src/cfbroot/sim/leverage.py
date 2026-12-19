@@ -137,6 +137,9 @@ class GameLeverage:
             # A title game names its conference, which a page says in place
             # of the week.
             "title_game": self.game.get("title") or False,
+            # A playoff game names its round, and its bowl from the
+            # quarterfinals on.
+            "cfp": self.game.get("cfp") or False,
             "neutral": self.neutral,
             "p_home_win": self.p_home_win,
             "is_own_game": self.is_own_game,

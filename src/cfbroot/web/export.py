@@ -101,7 +101,7 @@ def _write(path: Path, obj) -> int:
     return len(data)
 
 
-def load_template(build: str, teams=None) -> str:
+def load_template(build: str, teams=None, post: bool = False) -> str:
     """The page shell, with the assets tagged so a browser fetches the new ones,
     and the strip of links to every page under the masthead.
 
@@ -110,7 +110,7 @@ def load_template(build: str, teams=None) -> str:
     what a visitor would otherwise keep seeing.
     """
     template = (HERE / "templates" / "index.html").read_text(encoding="utf-8")
-    template = template.replace("<!--SUBNAV-->", pages.subnav(teams or []))
+    template = template.replace("<!--SUBNAV-->", pages.subnav(teams or [], post))
     for name in VERSIONED:
         template = template.replace(f'/static/{name}"',
                                     f'/static/{name}?v={build}"')
@@ -154,6 +154,8 @@ def render(template: str, head: str, intro: str, depth: int,
                     .replace('href="/teams/"', f'href="{base}teams/"')
                     .replace('href="/this-week/"', f'href="{base}this-week/"')
                     .replace('href="/cfp-rankings/"', f'href="{base}cfp-rankings/"')
+                    .replace('href="/playoff/"', f'href="{base}playoff/"')
+                    .replace('href="/bowls/"', f'href="{base}bowls/"')
                     .replace(f'href="/{pages.SIM_PATH}"', f'href="{base}{pages.SIM_PATH}"')
                     .replace('href="/conference/', f'href="{base}conference/')
                     .replace('class="brand" href="/"',
@@ -224,6 +226,17 @@ def write_front(out: Path, state, teams, n_sims: int, standing,
     (private / "index.html").write_text(
         render(template, pages.privacy_head(), pages.privacy_body(), 1, info=True),
         encoding="utf-8")
+    from . import post
+    if post.seeded(state):
+        # The bracket and the bowls, once the committee has seeded the field.
+        for name, head, body in (("playoff", post.playoff_head, post.playoff_body),
+                                 ("bowls", post.bowls_head, post.bowls_body)):
+            where = out / name
+            where.mkdir(exist_ok=True)
+            (where / "index.html").write_text(
+                render(template, head(state, n_sims, card), body(state, n_sims),
+                       1, info=True),
+                encoding="utf-8")
     ranked = out / "cfp-rankings"
     ranked.mkdir(exist_ok=True)
     (ranked / "index.html").write_text(
@@ -310,12 +323,17 @@ def export(out: Path, year: int | None = None, n_sims: int = DEFAULT_SIMS,
         raise SystemExit(f"playoff probabilities add to {total:.2f}, not "
                          f"{state.params.playoff_size}: not publishing")
 
+    # The season as the page reads it, which also hands the pages the
+    # bracket and the bowls (state.post).
+    payload = _season_payload(state)
     if out.exists():
         shutil.rmtree(out)
     (out / "data" / "team").mkdir(parents=True)
     shutil.copytree(HERE / "static", out / "static")
 
-    template = load_template(str(int(time.time())), state.fbs_teams)
+    from . import post
+    template = load_template(str(int(time.time())), state.fbs_teams,
+                             post.seeded(state))
 
     def page(*a, **k):
         return render(template, *a, **k)
@@ -327,11 +345,10 @@ def export(out: Path, year: int | None = None, n_sims: int = DEFAULT_SIMS,
     standing = sorted(zip(store.league.names, odds),
                       key=lambda r: (-r[1], r[0]))
     shares = cards.Cards(out, state, log)
-    site_card = shares.site(state.current_week(), standing)
+    site_card = shares.site(state.current_week(), standing, state)
     write_meta(out, state, state.fbs_teams, n_sims, template)
     stakes = pages.Stakes()
 
-    payload = _season_payload(state)
     payload["sample_seasons"] = SAMPLE_SEASONS
     payload["build"] = BUILD
     payload["n_sims"] = n_sims

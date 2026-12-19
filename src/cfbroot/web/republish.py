@@ -61,9 +61,9 @@ class Team:
 class Season:
     """A stand-in for `SeasonState`, built from the published state file.
 
-    `pages.py` reads eight things off a season: the year, the current week,
-    the default week, every team, the FBS teams, the games, the polls and the
-    weeks of the polls.
+    `pages.py` reads nine things off a season: the year, the current week,
+    the default week, every team, the FBS teams, the games, the polls, the
+    weeks of the polls and the postseason (`post`).
     Everything else a real
     `SeasonState` carries exists to run the simulation, which is the part
     being skipped.
@@ -137,6 +137,8 @@ class Season:
                       for k, v in (payload.get("polls") or {}).items()}
         # The committee's ranking replaces the projection once it is out.
         self.poll_weeks = dict(payload.get("poll_weeks") or {})
+        # The bowls and the bracket, once ESPN lists them.
+        self.post = payload.get("post")
 
     def current_week(self) -> int:
         return self._week
@@ -235,9 +237,10 @@ def republish(out: Path, source: str, log=print) -> None:
         t.espn_odds = espn.get(t.school)
 
     shutil.copytree(HERE / "static", out / "static")
-    template = load_template(str(int(time.time())), teams)
+    from . import post
+    template = load_template(str(int(time.time())), teams, post.seeded(state))
     shares = cards.Cards(out, state, log)
-    site_card = shares.site(state.current_week(), standing)
+    site_card = shares.site(state.current_week(), standing, state)
     write_meta(out, state, teams, n_sims, template)
     stakes = pages.Stakes()
     conf_stakes = conference_stakes(teams)

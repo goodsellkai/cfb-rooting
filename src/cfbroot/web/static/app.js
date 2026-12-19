@@ -13,8 +13,13 @@ const pct = (x, d = 2, zero = false) => {
   return (100 * x).toFixed(d) + "%";
 };
 const EXACT_ZERO = new Set(["win_conference", "make_conf_title_game"]);
+// Once the field is set, a team out of the bracket is out: its rounds are a
+// true zero, not one too small to show.
+const BRACKET_ZERO = new Set(["reach_quarterfinal", "reach_semifinal", "reach_title_game",
+                              "win_national_title"]);
 /** A measure's chance, with that measure's rule for zero. */
-const pctOf = (x, key, d = 2) => pct(x, d, EXACT_ZERO.has(key));
+const pctOf = (x, key, d = 2) => pct(x, d, EXACT_ZERO.has(key)
+  || (BRACKET_ZERO.has(key) && isPost()));
 const signed = (x, d = 2) => (x === null || x === undefined || Number.isNaN(x))
   ? "-" : (x >= 0 ? "+" : "−") + (100 * Math.abs(x)).toFixed(d);
 const num = (x, d = 2) => (x === null || x === undefined || Number.isNaN(x))
@@ -166,6 +171,7 @@ async function boot() {
   focusableTeams();
   if (window.CFBROOT_INFO) {          // a page that is only words
     if ($("didyoumean")) suggestTeam();
+    pickOrder();
     // Its games show their scores, and a week's scenarios go once decided.
     if (document.querySelector("time.kick[data-game], .recipe[data-games]")) watchLive();
     return;
@@ -194,6 +200,35 @@ async function boot() {
     setBand(null);
     releaseView();
   }
+}
+
+/** The bowl list in kickoff order or by the model's confidence, surest
+ * first, the way a confidence pool ranks its picks: the surest gets the most
+ * points. Games already played drop to the end. */
+function pickOrder() {
+  const seg = document.querySelector(".pickseg");
+  const box = document.querySelector(".bowllist");
+  if (!seg || !box) return;
+  const byDate = box.innerHTML;
+  const rows = [...box.querySelectorAll("li.gm")].map(li => li.outerHTML);
+  seg.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-v]");
+    if (!b) return;
+    for (const x of seg.querySelectorAll("button")) x.setAttribute("aria-pressed", String(x === b));
+    box.dataset.order = b.dataset.v;
+    if (b.dataset.v === "date") { box.innerHTML = byDate; localizeKickoffs(); return; }
+    const tmp = document.createElement("ol");
+    tmp.innerHTML = rows.join("");
+    // Without the day headings each kickoff carries its date.
+    for (const t of tmp.querySelectorAll("time.kick")) t.dataset.day = "1";
+    const items = [...tmp.children].filter(li => li.dataset.conf !== "")
+      .sort((a, b) => Number(b.dataset.conf) - Number(a.dataset.conf));
+    const n = items.length;
+    items.forEach((li, i) => li.insertAdjacentHTML("afterbegin", `<span class="pts" title="Confidence points">${n - i}</span>`));
+    box.innerHTML = `<ol class="games pool">${items.map(li => li.outerHTML).join("")}</ol>`;
+    localizeKickoffs();
+    track("pick_order", { order: b.dataset.v });
+  });
 }
 
 /** Something the reader did, for Analytics, when the tag is on. */
@@ -325,6 +360,168 @@ function pollTag(idx) {
   const wk = (STATE.poll_weeks || {})[r.cfp ? "cfp" : "ap"];
   return `<span class="rk" title="${r.kind} #${r.best}${wk ? `, week ${wk}` : ""}"
       >${r.best}</span>`;
+}
+
+// The postseason
+//
+// Once the committee has seeded the field (STATE.post), a team's page is
+// about what it has left: a playoff team's path through the bracket, a bowl
+// team's game, or a season that is over. Before that the post block is
+// absent or holds no odds, and nothing here changes the page.
+
+function isPost() {
+  return !!(STATE && STATE.post && STATE.post.seeds && STATE.post.odds);
+}
+
+function postGames(idx) {
+  return ((STATE.post && STATE.post.games) || []).filter(g => g.home === idx || g.away === idx);
+}
+
+/** A postseason game's final, from the build or, once over, the scoreboard. */
+function postFinal(g) {
+  if (g.done && g.home_points != null) return { home: g.home_points, away: g.away_points };
+  if (g.home == null || g.away == null) return null;
+  const l = liveOf({ home: team(g.home).name, away: team(g.away).name });
+  return l && l.state === "post" && l.hp !== l.ap ? { home: l.hp, away: l.ap } : null;
+}
+
+function postWon(g, idx) {
+  const f = postFinal(g);
+  if (!f) return null;
+  return (g.home === idx) === (f.home > f.away);
+}
+
+/** What a team has left: ``playoff`` with its seed, ``out`` once it has
+ * lost in the playoff, ``bowl`` with its game, or ``over``. */
+function postRole(idx) {
+  if (!isPost() || idx == null) return null;
+  const mine = postGames(idx);
+  const k = STATE.post.seeds.indexOf(idx);
+  if (k >= 0) {
+    const out = mine.find(g => g.kind === "cfp" && postWon(g, idx) === false);
+    return { kind: out ? "out" : "playoff", seed: k + 1, games: mine, out };
+  }
+  const bowl = mine.find(g => g.kind === "bowl");
+  return bowl ? { kind: "bowl", game: bowl } : { kind: "over" };
+}
+
+/** A postseason game's name: the bowl, or the playoff round. */
+function postName(g) {
+  if (g.kind !== "cfp") return g.bowl || "Bowl game";
+  const rnd = ["First round", "Quarterfinal", "Semifinal", "National championship"][g.round] || "Playoff";
+  if (g.round === 0) return "Playoff first round";
+  return g.bowl ? `${g.bowl}, ${rnd.toLowerCase()}` : rnd;
+}
+
+/** The date and time of a postseason game in the reader's zone. */
+function postWhen(g) {
+  if (!g.start) return "";
+  const t = new Date(g.start);
+  if (isNaN(t)) return "";
+  const day = t.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  if (g.time_set === false) return `${day}, time TBA`;
+  return `${day}, ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}`;
+}
+
+/** The band's right side for a team with no playoff left: its bowl game, the
+ * playoff game that ended its season, or the season's end. */
+function postCardHTML(idx, pr) {
+  const r = recordOf(idx);
+  if (pr.kind === "bowl" || pr.kind === "out") {
+    const g = pr.kind === "bowl" ? pr.game : pr.out;
+    const home = g.home === idx;
+    const opp = home ? g.away : g.home;
+    const f = postFinal(g);
+    const live = f ? null : liveOf({ home: team(g.home).name, away: team(g.away).name });
+    const where = [g.venue, g.city].filter(Boolean).join(", ");
+    let big, small;
+    if (f) {
+      const us = home ? f.home : f.away, them = home ? f.away : f.home;
+      big = `${us > them ? "W" : "L"} ${us}-${them}`;
+      small = "Final";
+    } else if (isLive(live)) {
+      const us = home ? live.hp : live.ap, them = home ? live.ap : live.hp;
+      big = `${us}-${them}`;
+      small = liveClock(live);
+    } else {
+      const p = g.p_home == null ? null : (home ? g.p_home : 1 - g.p_home);
+      big = p == null ? "" : esc(pct(p, 0)).replace("%", "<small>%</small>");
+      small = "to win";
+    }
+    const tv = g.tv && !f ? `, ${esc(g.tv)}` : "";
+    return `<div class="postcard">
+        <span class="pc-k">${esc(postName(g))}</span>
+        <span class="pc-vs">${home && !g.neutral ? "vs" : g.neutral ? "vs" : "at"} <span class="who" data-team="${opp}">${logo(opp, 22)}<b>${esc(team(opp).name)}</b>${recTag(opp)}</span></span>
+        <span class="pc-when">${esc(f ? "" : postWhen(g))}${tv}${where ? `<br>${esc(where)}` : ""}</span>
+        <span class="pc-n">${big}</span><span class="pc-l">${esc(small)}</span>
+      </div>`;
+  }
+  return `<div class="postcard over">
+      <span class="pc-k">Season over</span>
+      <span class="pc-n">${r.w}-${r.l}</span><span class="pc-l">Final record</span>
+      <span class="pc-when"><a href="${BASE}bowls/">Every bowl game</a> &nbsp; <a href="${BASE}playoff/">The playoff</a></span>
+    </div>`;
+}
+
+/** For a team whose next opponent is not set yet: the game, and who it is
+ * between. A bye team waits on a first-round game; anyone else on a round
+ * still being played. */
+function nextUpHTML(idx) {
+  const post = STATE.post;
+  const k = post.seeds.indexOf(idx);
+  if (k < 0) return "";
+  const g = postGames(idx).filter(x => x.kind === "cfp" && !postFinal(x))
+    .sort((a, b) => a.round - b.round)[0];
+  if (!g) return "";
+  const feeder = { 0: [8, 9], 1: [7, 10], 2: [6, 11], 3: [5, 12] }[k];
+  const name = esc(RESULT.team);
+  const when = g.start ? `, ${esc(postWhen(g))}` : "";
+  if (g.round === 1 && feeder) {
+    const [a, b] = feeder.map(s => post.seeds[s - 1]);
+    return `<p class="nd-next"><b>${name} has a first-round bye.</b> Next is the
+      ${esc(g.bowl || "quarterfinal")} quarterfinal${when}, against the winner of No. ${feeder[0]}
+      <span class="who" data-team="${a}">${esc(team(a).name)}</span> and No. ${feeder[1]}
+      <span class="who" data-team="${b}">${esc(team(b).name)}</span>.</p>`;
+  }
+  return `<p class="nd-next">Next is ${esc(postName(g))}${when}, against a team not known yet.</p>`;
+}
+
+/** Each round a playoff team has left: how often it gets there, who it meets
+ * and its chance against each, and how often it wins the round. */
+function playoffPathHTML(idx) {
+  const post = STATE.post;
+  const k = post.seeds.indexOf(idx);
+  if (k < 0 || !post.meet) return "";
+  const names = ["First round", "Quarterfinal", "Semifinal", "Title game"];
+  const rows = [];
+  for (let r = 0; r < 4; r++) {
+    if (k < 4 && r === 0) continue;
+    const opps = [];
+    for (let j = 0; j < 12; j++) {
+      const m = post.meet[k][r][j];
+      if (m > 0) opps.push({ idx: post.seeds[j], m, b: post.beat[k][r][j] });
+    }
+    const reach = opps.reduce((a, o) => a + o.m, 0);
+    if (reach <= 0 || reach >= 0.99995 && post.odds[k][r] >= 0.99995) continue;
+    opps.sort((a, b) => b.m - a.m);
+    const g = postGames(idx).find(x => x.kind === "cfp" && x.round === r);
+    const name = names[r] + (g && g.bowl ? `, ${g.bowl}` : "");
+    const list = opps.slice(0, 3).map(o => `<li><span class="who" data-team="${o.idx}">${logo(o.idx, 16)}<b>${esc(team(o.idx).name)}</b></span>`
+      + `<span class="m" title="Chance they meet, once ${esc(RESULT.team)} gets here">${share(o.m / reach)}</span>`
+      + `<span class="b" title="${esc(RESULT.team)}'s chance to win if they meet">${pct(o.b, 0)}</span></li>`).join("")
+      + (opps.length > 3 ? `<li class="othr">${opps.length - 3} more</li>` : "");
+    rows.push(`<div class="pp-r">
+        <div class="pp-h"><b>${esc(name)}</b><small>${g && g.start ? esc(postWhen(g)) : ""}</small></div>
+        <div class="pp-n"><span title="Chance to get here">${share(reach)}</span><b title="Chance to win this round">${share(post.odds[k][r])}</b></div>
+        <ol class="pp-o">${list}</ol>
+      </div>`);
+  }
+  if (!rows.length) return "";
+  return `<figure class="ppath">
+      <figcaption><b>Path to the title</b><span>Gets there, wins it</span></figcaption>
+      <div class="pp-key" aria-hidden="true"><span>Likeliest opponents</span><span>Meet</span><span>Win</span></div>
+      ${rows.join("")}
+    </figure>`;
 }
 
 
@@ -510,16 +707,33 @@ function liveOdds() {
 // scoreboard can mark that score once.
 let SCORED = new Set();
 
+/** The scoreboards to ask for. In the postseason ESPN's default is every bowl
+ * at once, over half a megabyte, so the page asks for today's games by date
+ * instead, and yesterday's too in the small hours, when a late game can still
+ * be on. Dates are Eastern, as ESPN keeps them. */
+function scoreboardURLs() {
+  if (!(STATE && STATE.post && (STATE.post.games || []).length)) return [SCOREBOARD];
+  const day = (t) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York",
+    year: "numeric", month: "2-digit", day: "2-digit" }).format(t).replace(/-/g, "");
+  const now = new Date();
+  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York",
+    hour: "numeric", hourCycle: "h23" }).format(now));
+  const dates = [day(now)];
+  if (hour < 5) dates.push(day(new Date(now.getTime() - 86400e3)));
+  return dates.map(d => `${SCOREBOARD}&dates=${d}`);
+}
+
 async function refreshLive() {
   try {
-    const resp = await fetch(SCOREBOARD,
-      { cache: "no-store", signal: AbortSignal.timeout(8000) });
-    if (!resp.ok) return;
-    const data = await resp.json();
+    const answers = await Promise.all(scoreboardURLs().map(u => fetch(u,
+      { cache: "no-store", signal: AbortSignal.timeout(8000) })));
+    if (answers.some(r => !r.ok)) return;
+    const events = (await Promise.all(answers.map(r => r.json())))
+      .flatMap(d => d.events || []);
     const before = new Map(LIVE);
     LIVE.clear();
     SCORED = new Set();
-    for (const ev of data.events || []) {
+    for (const ev of events) {
       const s = liveState(ev);
       if (!s) continue;
       const k = gameKey(s);
@@ -549,7 +763,7 @@ function liveWait() {
   let mine = true;                    // a team page still loading its team
   if (RESULT) {
     mine = liveGames().big.length > 0;
-  } else if (window.CFBROOT_INFO) {
+  } else {
     mine = [...document.querySelectorAll("time.kick[data-game]")].some(el => {
       const [home, away] = el.dataset.game.split("|");
       return isLive(liveOf({ home, away }));
@@ -564,7 +778,7 @@ function watchLive() {
     clearTimeout(timer);
     await refreshLive();
     if (RESULT) renderLive();
-    else if (window.CFBROOT_INFO) { renderKickScores(); retireScenarios(); }
+    else { renderKickScores(); retireScenarios(); }   // the front page and pages of words
     SCORED = new Set();
     timer = setTimeout(() => { if (!document.hidden) tick(); }, liveWait());
   };
@@ -719,7 +933,8 @@ function fillWeeks() {
   for (const w of STATE.weeks) {
     const o = document.createElement("option");
     o.value = String(w);
-    o.textContent = (STATE.title_weeks || []).includes(w) ? "Title games" : "Week " + w;
+    o.textContent = STATE.post && w === STATE.post.week ? "The playoff"
+      : (STATE.title_weeks || []).includes(w) ? "Title games" : "Week " + w;
     sel.appendChild(o);
   }
   sel.value = String(STATE.default_week ?? STATE.current_week);
@@ -824,7 +1039,12 @@ function recordOf(idx) {
       const f = freshFinal(g);
       return f && { ...g, ...f };
     }).filter(Boolean) : [];
-    for (const g of (STATE.played || []).concat(fresh)) {
+    // Bowl and playoff games too, once over, so a record is the season's.
+    const post = ((STATE.post && STATE.post.games) || [])
+      .filter(g => g.home != null && g.away != null)
+      .map(g => { const f = postFinal(g); return f && { home: g.home, away: g.away, home_points: f.home, away_points: f.away }; })
+      .filter(Boolean);
+    for (const g of (STATE.played || []).concat(fresh, post)) {
       for (const me of [g.home, g.away]) {
         if (!RECORDS.has(me)) RECORDS.set(me, { w: 0, l: 0, cw: 0, cl: 0 });
         const r = RECORDS.get(me);
@@ -909,7 +1129,13 @@ function renderTeamLine(idx) {
   // The conference names its own page, the race the team is in.
   const conf = inConf ? ` (${r.cw}-${r.cl} <a class="conflink" href="${BASE}conference/${slugOf(t.conference)}/">${esc(t.conference)}</a>)` : "";
   bits.push(`<span><b>${r.w}-${r.l}</b>${conf}</span>`);
-  const cs = STATE.conf_status || {};
+  const cs = isPost() ? {} : (STATE.conf_status || {});
+  const role = postRole(idx);
+  if (role && (role.kind === "playoff" || role.kind === "out")) {
+    bits.push(`<span class="clchip in">No. ${role.seed} seed</span>`);
+  } else if (role && role.kind === "bowl") {
+    bits.push(`<span class="clchip">${esc(role.game.bowl || "Bowl game")}</span>`);
+  }
   if (inConf && (cs.clinched || []).includes(idx)) {
     bits.push(`<span class="clchip in">Clinched ${esc(t.conference)} title game</span>`);
   } else if (inConf && (cs.out || []).includes(idx)) {
@@ -917,7 +1143,7 @@ function renderTeamLine(idx) {
   }
   const pr = pollRank(idx);
   if (pr.best) bits.push(`<span>${pr.kind} No. ${pr.best}</span>`);
-  if (RESULT && RESULT.team === t.name) {
+  if (RESULT && RESULT.team === t.name && !isPost()) {
     bits.push(`<span><b>${num(projectedWins())}</b> projected wins</span>`);
   }
   $("teamline").innerHTML = bits.join(" &nbsp; ");
@@ -939,13 +1165,25 @@ const PATH = [
   ["win_national_title", "Win national title", "Title"],
 ];
 
+// After selection Sunday, a playoff team's road is the bracket's rounds. A
+// round it has already reached is not a bar.
+const POST_PATH = [
+  ["reach_quarterfinal", "Quarterfinal", "QF"],
+  ["reach_semifinal", "Semifinal", "Semi"],
+  ["reach_title_game", "Title game", "Final"],
+  ["win_national_title", "Win national title", "Title"],
+];
+
 /** A measure's short name, as the bars say it on a phone. */
 function shortLabel(key) {
-  const step = PATH.find(([k]) => k === key);
+  const step = PATH.concat(POST_PATH).find(([k]) => k === key);
   return step ? step[2] : metricLabel(key);
 }
 
 function pathSteps() {
+  if (postRole(teamIdx())) {
+    return POST_PATH.filter(([k]) => RESULT.headline[k] && RESULT.headline[k].p < 0.9995);
+  }
   const conf = team(teamIdx()).conference || "";
   const indie = !conf || /independent/i.test(conf);
   return PATH.filter(([k]) => !(indie && (k === "win_conference"
@@ -965,9 +1203,12 @@ function renderPath(grow) {
   const conf = (team(teamIdx()).conference || "conference")
     .replace(/ Conference$/, "");
   const steps = pathSteps();
-  if (!steps.some(([k]) => k === METRIC)) METRIC = "make_playoff";
+  if (!steps.some(([k]) => k === METRIC)) {
+    METRIC = isPost() && steps.length ? "win_national_title" : "make_playoff";
+  }
   const el = $("path");
-  el.classList.toggle("short", steps.length < PATH.length);
+  el.classList.remove("pc");
+  el.classList.toggle("short", steps.length < (isPost() ? POST_PATH.length : PATH.length));
   el.innerHTML = steps.map(([k, label, short]) => {
     const said = pctOf(RESULT.headline[k].p, k);
     const p = (100 * RESULT.headline[k].p).toFixed(2);
@@ -1126,6 +1367,8 @@ async function loadWriteup(t) {
   const w = doc.getElementById("writeup");
   $("writeup").innerHTML = w ? w.innerHTML : "";
   if (doc.title) document.title = doc.title;
+  // Its kickoffs are written in Eastern time, like every page's.
+  localizeKickoffs();
   placeClinch();
 }
 
@@ -1260,9 +1503,21 @@ function render(newTeam) {
   document.body.classList.add("hasteam");
   $("share").hidden = false;
   $("empty").hidden = true;
+  const idx = teamIdx();
+  // With no playoff left, the band says what is: the bowl, or the season's end.
+  const pr = postRole(idx);
+  const card = !!pr && pr.kind !== "playoff";
+  document.body.classList.toggle("nopath", card);
+  if (card) {
+    renderTeamLine(idx);
+    $("path").classList.add("pc");
+    $("path").innerHTML = postCardHTML(idx, pr);
+    $("outlook").hidden = true;
+    $("results").hidden = true;
+    return;
+  }
   $("outlook").hidden = false;
   $("results").hidden = false;
-  const idx = teamIdx();
   if (newTeam) fitMetric();
   renderTeamLine(idx);
   renderPath(newTeam);
@@ -1273,7 +1528,7 @@ function render(newTeam) {
   const seeds = RESULT.seed_distribution;
   const inField = seeds.slice(1).reduce((a, b) => a + b, 0);
   $("seednote").textContent = `% of seasons, out of the field in ${pct(seeds[0])}`;
-  $("seedbox").hidden = inField < 0.002;
+  $("seedbox").hidden = inField < 0.002 || isPost();
   if (inField >= 0.002) $("seeddist").innerHTML = seedsHTML(seeds);
   renderScoreboard();
   renderNeeds();
@@ -1311,7 +1566,9 @@ function localizeKickoffs() {
   for (const el of document.querySelectorAll("time.kick[datetime]")) {
     const g = { start_date: el.getAttribute("datetime"),
                 time_set: el.dataset.tba ? false : true };
-    const when = whenText(g, true);
+    // A postseason list runs across weeks, so its kickoffs carry the date.
+    const when = el.dataset.day ? postWhen({ start: g.start_date, time_set: g.time_set })
+      : whenText(g, true);
     if (when) el.textContent = el.dataset.tv ? `${when}, ${el.dataset.tv}` : when;
   }
 }
@@ -1356,7 +1613,8 @@ function whenHTML(g, done, opp = "") {
   const tv = g.broadcast ? esc(g.broadcast) : "";
   const live = liveOf(g);
   const o = (opp ? `<span class="opp">${opp}</span>` : "")
-    + (g.title_game ? `<span class="ttl">${esc(titleName(g))}</span>` : "");
+    + (g.title_game ? `<span class="ttl">${esc(titleName(g))}</span>` : "")
+    + (g.cfp ? `<span class="ttl">${esc(g.cfp)}</span>` : "");
   if (done) return `<div class="when">${o}<b>Final</b></div>`;
   if (isLive(live)) {
     return `<div class="when">${o}<b class="live">${esc(liveClock(live))}</b>`
@@ -1376,6 +1634,7 @@ function titleName(g) {
 
 /** How a week is named: "week 9", or "title games" for theirs. */
 function weekName(w) {
+  if (STATE.post && w === STATE.post.week) return "the playoff";
   return (STATE.title_weeks || []).includes(w) ? "title games" : "week " + w;
 }
 
@@ -1537,6 +1796,9 @@ const ODDS_NAME = {
   top4_seed: "Bye odds",
   win_national_title: "National title odds",
   finish_ranked: "Ranked odds",
+  reach_quarterfinal: "Quarterfinal odds",
+  reach_semifinal: "Semifinal odds",
+  reach_title_game: "National title game odds",
 };
 const GOAL = {
   six_wins: "win six games",
@@ -1546,6 +1808,9 @@ const GOAL = {
   top4_seed: "earn a first-round bye",
   win_national_title: "win the national title",
   finish_ranked: "finish ranked",
+  reach_quarterfinal: "reach the quarterfinals",
+  reach_semifinal: "reach the semifinals",
+  reach_title_game: "reach the national title game",
 };
 // A final record needs this many simulated seasons before the chart gives
 // its odds, and a game's result this many before its dumbbell shows it.
@@ -1583,6 +1848,13 @@ function fitMetric() {
   const steps = new Set(pathSteps().map(([k]) => k));
   let saved = null;
   try { saved = localStorage.getItem("cfbroot.metric"); } catch { /* private mode */ }
+  if (postRole(teamIdx())) {
+    // A playoff team opens on the title, or the furthest round still open.
+    const order = ["win_national_title", "reach_title_game", "reach_semifinal", "reach_quarterfinal"];
+    METRIC = saved && steps.has(saved) && inPlay(saved) ? saved
+      : order.find(k => steps.has(k) && inPlay(k)) || "win_national_title";
+    return;
+  }
   METRIC = saved && steps.has(saved) ? saved : "make_playoff";
   if (inPlay(METRIC)) return;
   const sure = RESULT.headline.make_playoff && RESULT.headline.make_playoff.p > 0.995;
@@ -1656,7 +1928,7 @@ function needRowHTML(r, x, key, big) {
   const done = finalOf(g);
   const live = done ? null : liveOf(g);
   const wk = selectedWeek();
-  const wkb = g.title_game ? "Title" : `Wk ${g.week}`;
+  const wkb = g.title_game ? "Title" : g.cfp ? "CFP" : `Wk ${g.week}`;
   let when = `<b>${wkb}</b><small>${esc(whenText(g, false).replace(/,? time TBA$/, ""))}</small>`;
   let chance = `<span class="num nd-p">${pct(r.chance, 0)}</span>`;
   let state = "", past = null;
@@ -1679,7 +1951,7 @@ function needRowHTML(r, x, key, big) {
       <span class="nd-opp"><i class="at">${r.where}</i><span class="who" data-team="${r.opp}">${logo(r.opp, 18)}${pollTag(r.opp)}<b>${esc(r.name)}</b>${recTag(r.opp)}</span>${tag}</span>
       ${chance}`;
   if (!x) return head + "</div>";
-  const named = g.title_game ? titleName(g) : `Week ${g.week}`;
+  const named = g.title_game ? titleName(g) : g.cfp ? g.cfp : `Week ${g.week}`;
   const label = r.rare ? `${named} ${r.where} ${r.name}: ${pctOf(r.rare === "lose" ? r.win : r.lose, key)} after a ${r.rare === "lose" ? "win" : "loss"}`
     : `${named} ${r.where} ${r.name}: ${pctOf(r.win, key)} after a win, ${pctOf(r.lose, key)} after a loss`;
   return head + dumbbellHTML(r.lose, r.win, x, key, { rare: r.rare, past, label }) + "</div>";
@@ -1749,9 +2021,9 @@ function renderNeeds() {
   const rows = needRows(key);
   // Once the title game is set it is one of the team's games, with an
   // opponent and a kickoff, and the row standing in for it goes.
-  const tg = rows.some(r => r.g.title_game) ? null : titleGame(key);
+  const tg = rows.some(r => r.g.title_game) || isPost() ? null : titleGame(key);
   const panel = $("needs");
-  if (!rows.length && !tg) { panel.hidden = true; return; }
+  if (!rows.length && !tg && !isPost()) { panel.hidden = true; return; }
   panel.hidden = false;
   const conf = confOf(teamIdx()) || "Conference";
   const base = RESULT.headline[key].p;
@@ -1792,7 +2064,10 @@ function renderNeeds() {
   // chart. Any other race keeps its odds by record while the chance reads
   // 0.01% or more, the same test pct() uses.
   const often = key === "six_wins" || 100 * base < 0.005;
-  $("needsrec").innerHTML = rows.length ? recordsHTML(key, often) : "";
+  $("needstitle").textContent = isPost() ? "The playoff" : "Rest of the season";
+  if (isPost() && !rows.length) $("needslist").innerHTML = nextUpHTML(teamIdx());
+  $("needsrec").innerHTML = isPost() ? playoffPathHTML(teamIdx())
+    : rows.length ? recordsHTML(key, often) : "";
 }
 
 // Live now
@@ -1931,8 +2206,18 @@ function scheduleRows() {
     .map(g => ({ week: g.week, home_idx: g.home, away_idx: g.away, neutral: g.neutral,
                  hp: g.home_points, ap: g.away_points, title_game: g.title_game }));
   for (const g of RESULT.own_games) {
+    if (g.cfp) continue;                 // the playoff's games come below
     const done = finalOf(g);
     rows.push(done ? { ...g, hp: done.home, ap: done.away } : g);
+  }
+  // Bowl and playoff games, after the regular season and the title game.
+  const post = postGames(me).filter(g => g.home != null && g.away != null)
+    .sort((a, b) => String(a.start).localeCompare(String(b.start)));
+  for (const g of post) {
+    const f = postFinal(g);
+    rows.push({ week: 99, home_idx: g.home, away_idx: g.away, neutral: g.neutral,
+                hp: f ? f.home : null, ap: f ? f.away : null, post: postName(g),
+                start_date: g.start, time_set: g.time_set });
   }
   return rows.sort((a, b) => a.week - b.week || kickoffOrder(a) - kickoffOrder(b));
 }
@@ -1944,13 +2229,13 @@ function seasonHTML(rows) {
   let last = null;
   return rows.map(g => {
     // A bye is a wider gap, so the weeks still read in order.
-    const bye = !g.title_game && last != null && g.week > last + 1;
-    if (!g.title_game) last = g.week;
+    const bye = !g.title_game && !g.post && last != null && g.week > last + 1;
+    if (!g.title_game && !g.post) last = g.week;
     const home = g.home_idx === me;
     const opp = home ? g.away_idx : g.home_idx;
     const name = team(opp).name;
     const where = home || g.neutral ? "vs" : "at";
-    const label = g.title_game ? "Title game" : `Week ${g.week}`;
+    const label = g.title_game ? "Title game" : g.post ? g.post : `Week ${g.week}`;
     const past = g.hp != null;
     let said, mark = "";
     if (past) {
@@ -1962,7 +2247,7 @@ function seasonHTML(rows) {
       said = `${label} ${where} ${name}, ${whenText(g, false) || "time not set"}`;
       mark = "<b></b>";
     }
-    const pick = !g.title_game && weeks.has(String(g.week));
+    const pick = !g.title_game && !g.post && weeks.has(String(g.week));
     const cls = `sz${past ? " past" : ""}${bye ? " afterbye" : ""}${pick && g.week === wk ? " on" : ""}`;
     // The logo carries the team, so hovering it opens that team's card; the
     // chip around it carries the week, so clicking it puts that week on the
@@ -1983,6 +2268,14 @@ function renderSeasonRow() {
 
 /** What the scoreboard touches, redrawn on each poll. */
 function renderLive() {
+  if (document.body.classList.contains("nopath")) {
+    const pr = postRole(teamIdx());
+    if (pr && pr.kind !== "playoff") {
+      renderTeamLine(teamIdx());
+      $("path").innerHTML = postCardHTML(teamIdx(), pr);
+      return;
+    }
+  }
   renderScoreboard();
   renderNeeds();
   renderOwnGames();

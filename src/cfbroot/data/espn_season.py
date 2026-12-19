@@ -155,6 +155,91 @@ def _fill_gaps(year: int, results: list, *, live: bool, tries: int = 3,
     return results
 
 
+POSTSEASON = ("https://site.api.espn.com/apis/site/v2/sports/football/"
+              "college-football/scoreboard?dates={year}&seasontype=3&week=1"
+              "&groups=80&limit=500")
+
+# Bowls go by a sponsor's name and their own, and a reader searches the
+# second. A headline ending in one of these is called by it.
+BOWLS = (
+    "Salute to Veterans Bowl", "San Juan Bowl", "Boca Raton Bowl", "Gasparilla Bowl",
+    "Myrtle Beach Bowl", "Famous Idaho Potato Bowl", "Puerto Rico Bowl", "Cure Bowl",
+    "Independence Bowl", "New Orleans Bowl", "Armed Forces Bowl", "Poinsettia Bowl",
+    "Frisco Bowl", "New Mexico Bowl", "Hawaiʻi Bowl", "Hawaii Bowl", "Pinstripe Bowl",
+    "Fenway Bowl", "Duke's Mayo Bowl", "68 Ventures Bowl", "Cactus Bowl",
+    "Military Bowl", "Holiday Bowl", "Birmingham Bowl", "Pop-Tarts Bowl",
+    "Alamo Bowl", "Gator Bowl", "Music City Bowl", "ReliaQuest Bowl", "Sun Bowl",
+    "Las Vegas Bowl", "Texas Bowl", "Citrus Bowl", "First Responder Bowl",
+    "Arizona Bowl", "Liberty Bowl", "LA Bowl", "Bahamas Bowl", "Camellia Bowl",
+    "Rose Bowl", "Fiesta Bowl", "Cotton Bowl Classic", "Peach Bowl", "Orange Bowl",
+    "Sugar Bowl", "GameAbove Sports Bowl", "Rate Bowl", "Mayo Bowl",
+)
+# The playoff's rounds, in order, as ESPN's notes name them.
+CFP_ROUNDS = ("First Round", "Quarterfinal", "Semifinal", "National Championship")
+
+
+def bowl_name(headline: str) -> str:
+    """A bowl as people say it: "Liberty Mutual Music City Bowl" is the
+    Music City Bowl. A headline that ends in no bowl known here is kept."""
+    text = (headline or "").strip()
+    if " at the " in text:
+        text = text.split(" at the ", 1)[1]
+    text = text.split(" Presented by ")[0].split(" presented by ")[0].strip()
+    hit = max((b for b in BOWLS if text.endswith(b)), key=len, default=None)
+    if hit == "Cotton Bowl Classic":
+        return "Cotton Bowl"
+    return hit or text
+
+
+def cfp_round(headline: str) -> int | None:
+    """0 to 3 for the playoff's rounds, None for any other game."""
+    if "College Football Playoff" not in (headline or ""):
+        return None
+    for i, name in enumerate(CFP_ROUNDS):
+        if name.lower() in headline.lower():
+            return i
+    return None
+
+
+def postseason(year: int, *, live: bool = False, force: bool = False) -> list[dict]:
+    """Every bowl and playoff game, in the shape a regular game has, with
+    what the postseason adds: the bowl, the playoff round, the seeds and the
+    venue. A side not yet known has the id ESPN gives it, which is negative."""
+    def go():
+        return _get(POSTSEASON.format(year=year)).get("events") or []
+
+    key = {"year": year, "postseason": 1}
+    events = cache.get_or_fetch("espn_scoreboard", key,
+                                TTL_LIVE if live else TTL_IDLE, go, force=force)
+    out = []
+    for e in events:
+        g = _game(e, 0)
+        c = e["competitions"][0]
+        side = {x["homeAway"]: x for x in c["competitors"]}
+        rnd = cfp_round(g["notes"])
+
+        def seed(s):
+            v = (side[s].get("curatedRank") or {}).get("current")
+            return int(v) if v and 1 <= int(v) <= 12 else None
+
+        venue = c.get("venue") or {}
+        place = venue.get("address") or {}
+        g.update({
+            "season_type": "post",
+            "kind": "cfp" if rnd is not None else "bowl",
+            "round": rnd,
+            "bowl": (bowl_name(g["notes"]) if rnd is None or " at the " in g["notes"]
+                     else None),
+            "home_seed": seed("home") if rnd is not None else None,
+            "away_seed": seed("away") if rnd is not None else None,
+            "venue": venue.get("fullName") or "",
+            "city": ", ".join(x for x in (place.get("city"), place.get("state")) if x),
+        })
+        out.append(g)
+    out.sort(key=lambda g: (g["start_date"] or "", g["id"]))
+    return out
+
+
 def season(year: int, *, live: bool = False, force: bool = False) -> dict:
     """``{"teams", "conferences", "games", "fcs_games"}`` in CFBD's shapes."""
     jobs = [(w, g) for g in (FBS, FCS) for w in WEEKS]

@@ -322,8 +322,10 @@ def draw_team(story: dict, team, colour, logos: Logos, index: dict, path: Path):
     _finish(img, path)
 
 
-def draw_site(week: int, race, index_by_name: dict, logos: Logos, path: Path):
-    """The card for the front page and the other pages that are not a team's."""
+def draw_site(week: int, race, index_by_name: dict, logos: Logos, path: Path,
+              headline: str | None = None, label: str = "Playoff odds"):
+    """The card for the front page and the other pages that are not a team's.
+    After selection Sunday it is the title odds instead of the week's call."""
     from PIL import Image, ImageDraw
     img = _canvas(TURF, 3, 0.62)
     d = ImageDraw.Draw(img)
@@ -335,16 +337,17 @@ def draw_site(week: int, race, index_by_name: dict, logos: Logos, path: Path):
     _text(d, (nx, 60 + 98), pages.SITE_NAME, font(96, 72, 820), (255, 255, 255))
     _text(d, (nx, 60 + 146), "College Football Playoff odds for every team",
           font(38, 92, 500), (255, 255, 255))
-    _text(d, (PAD, 420), f"Who to root for, week {week}",
-          _fit(f"Who to root for, week {week}", W - 2 * PAD, 112, 66, 820, 70),
+    said = headline or f"Who to root for, week {week}"
+    _text(d, (PAD, 420), said, _fit(said, W - 2 * PAD, 112, 66, 820, 70),
           (255, 255, 255))
 
     d.rectangle([0, BAND * K, W * K, H * K], fill=(243, 245, 242))
-    parts = [("t", "Playoff odds:  ")]
+    parts = [("t", f"{label}:  ")]
     for i, (school, p) in enumerate(race[:3]):
         info = index_by_name.get(school, {})
         parts += [("logo", logos.get(info.get("logo"))),
-                  ("t", f"{school} {100 * p:.2f}%" + ("   " if i < 2 else ""))]
+                  ("t", f"{school} {100 * p:.{1 if headline else 2}f}%"
+                        + ("   " if i < 2 else ""))]
     _strip_line(img, d, parts, PAD, BAND + 88, W - 2 * PAD)
     _finish(img, path)
 
@@ -382,12 +385,21 @@ class Cards:
             return None
         return f"{pages.SITE_URL}/{rel}"
 
-    def site(self, week, race) -> str | None:
+    def site(self, week, race, state=None) -> str | None:
         if not self.ok:
             return None
         rel = card_path("site", self.stamp)
+        headline, label = None, "Playoff odds"
+        from . import post
+        if state is not None and post.seeded(state):
+            pv = post.view(state)
+            names = {t.idx: t.school for t in state.teams}
+            race = sorted(((names[i], o[3]) for i, o in zip(pv["seeds"], pv["odds"])),
+                          key=lambda r: -r[1])
+            headline, label = "The playoff, round by round", "Title odds"
         try:
-            draw_site(week, race, self.by_name, self.logos, self.out / rel)
+            draw_site(week, race, self.by_name, self.logos, self.out / rel,
+                      headline, label)
         except Exception as exc:               # noqa: BLE001
             self.log(f"  no site card: {exc}")
             return None

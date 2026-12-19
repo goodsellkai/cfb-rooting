@@ -159,6 +159,15 @@ class KernelInputs:
     # records each one's result like any game left.
     ccg_open: np.ndarray
     ccg_games: list
+    # The real bracket once it is seeded: the twelve teams by seed (-1 before
+    # then), the winner of each of its eleven games so far (-1 for one still
+    # to play), and the games with both teams set, by number and home team,
+    # which the kernel records like any game left.
+    fix_seeds: np.ndarray
+    slot_won: np.ndarray
+    cfp_open: np.ndarray
+    cfp_home: np.ndarray
+    cfp_games: list
 
     conf_teams_ptr: np.ndarray         # CSR over conferences -> team indices
     conf_teams: np.ndarray
@@ -234,6 +243,48 @@ class SeasonState:
     # Games already finished that the published ratings have not seen.
     carried_games: int = 0
     notes: list[str] = field(default_factory=list)
+    # Bowls and playoff games from ESPN (espn_season.postseason), each with
+    # its teams' indices, or None for a side not known yet.
+    postseason: list = field(default_factory=list)
+
+    # The postseason
+
+    def bracket(self) -> list[int] | None:
+        """The twelve playoff teams by seed, once ESPN has them all."""
+        from . import bracket
+        return bracket.seeds(self.postseason)
+
+    def post_week(self) -> int:
+        """The week number the playoff's games go under in a guide: the one
+        after the last regular-season week."""
+        return max((g["week"] for g in self.games), default=0) + 1
+
+    def playoff_games(self) -> list[dict]:
+        """Playoff games with both teams set and still to play, in the shape
+        of a regular game, placed in the bracket."""
+        from . import bracket
+        order = self.bracket()
+        if not order:
+            return []
+        bracket.place(self.postseason, order)
+        p = self.params
+        out = []
+        for g in bracket.open_games(self.postseason):
+            h, a = g["home_idx"], g["away_idx"]
+            name = bracket.ROUND_SHORT[g["round"]]
+            out.append({
+                "game_id": g["id"], "week": self.post_week(),
+                "home": self.teams[h].school, "away": self.teams[a].school,
+                "home_idx": h, "away_idx": a, "neutral": g["neutral_site"],
+                "start_date": g["start_date"], "time_set": g.get("time_set", True),
+                "broadcast": g.get("broadcast", ""), "status": TO_SIMULATE,
+                "is_ccg": False, "conference_game": False, "completed": False,
+                "slot": g["slot"], "round": g["round"],
+                "cfp": f"{g['bowl']}, {name.lower()}" if g.get("bowl") else name,
+                "pwin_home": float(win_probability(
+                    self.teams[h].rating, self.teams[a].rating, g["neutral_site"], p)),
+            })
+        return out
 
     # Lookups
 
@@ -403,7 +454,18 @@ class SeasonState:
                 ccg_games.append(g)
         ccg_open = np.array(ccg_open, dtype=np.int32)
 
-        conf_tb2 = np.array([CR.step_row(c.tb_two) for c in self.conferences]
+        from . import bracket
+        order = self.bracket()
+        fix_seeds = np.full(12, -1, dtype=np.int32)
+        slot_won = np.full(len(bracket.GAMES), -1, dtype=np.int32)
+        cfp_games = self.playoff_games() if order else []
+        if order:
+            fix_seeds[:] = order
+            slot_won[:] = bracket.winners(self.postseason)
+        cfp_open = np.array([g["slot"] for g in cfp_games], dtype=np.int32)
+        cfp_home = np.array([g["home_idx"] for g in cfp_games], dtype=np.int32)
+
+        conf_tb2 =np.array([CR.step_row(c.tb_two) for c in self.conferences]
                             or np.zeros((0, CR.N_STEPS)), dtype=np.int8).reshape(-1, CR.N_STEPS)
         conf_tbm = np.array([CR.step_row(c.tb_multi) for c in self.conferences]
                             or np.zeros((0, CR.N_STEPS)), dtype=np.int8).reshape(-1, CR.N_STEPS)
@@ -454,6 +516,8 @@ class SeasonState:
             g_home=g_home, g_away=g_away, g_neutral=g_neutral, g_conf=g_conf,
             g_pwin=g_pwin, g_status=g_status, g_hpts=g_hpts, g_apts=g_apts,
             remaining_idx=remaining_idx, ccg_open=ccg_open, ccg_games=ccg_games,
+            fix_seeds=fix_seeds, slot_won=slot_won, cfp_open=cfp_open,
+            cfp_home=cfp_home, cfp_games=cfp_games,
             conf_teams_ptr=conf_teams_ptr, conf_teams=conf_teams,
             conf_games_ptr=conf_games_ptr, conf_games=conf_games,
             conf_has_ccg=conf_has_ccg, conf_crowns=conf_crowns, conf_n_div=conf_n_div,
@@ -506,8 +570,9 @@ def before_week(state: SeasonState, week: int) -> SeasonState:
                        g["is_ccg"] and g["status"] == TO_SIMULATE
                        and (g["home_idx"], g["away_idx"]) == c.fixed_ccg[:2] for g in games)
                    else c for c in state.conferences]
+    # The bracket came from the results being set aside, so it goes with them.
     return dataclasses.replace(state, games=games, conferences=conferences,
-                               diagnostics=None)
+                               diagnostics=None, postseason=[])
 
 
 def _stamp(value: str | None) -> dt.datetime | None:

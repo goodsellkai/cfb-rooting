@@ -603,10 +603,32 @@ def sample_season(state: SeasonState, seed: int | None = None,
                                  champion_byes=fmt.champion_byes,
                                  top12=fmt.top12)
     seeds = [by_name_idx[s] for s in field.seeds]
+    # Once the committee has seeded the real field, that is the field, and
+    # the games already played in it keep their scores.
+    real = None if from_start else state.bracket()
+    played = {}
+    if real:
+        from ..data import bracket as B
+        B.place(state.postseason, real)
+        played = {g["slot"]: g for g in state.postseason
+                  if g.get("kind") == "cfp" and g.get("slot") is not None
+                  and g.get("winner_idx") is not None}
+        names_of = {t.idx: t.school for t in fbs}
+        seeds = list(real)
+        field.seeds = [names_of[i] for i in seeds]
+        field.byes = field.seeds[:p.n_byes]
 
     # The bracket: 5-12, 6-11, 7-10 and 8-9 at the higher seed, then neutral
     # sites, 1 against the 8-9 winner and so on, as in the kernel.
-    def play(a, b, home_field):
+    def play(a, b, home_field, k):
+        g = played.get(k)
+        if g is not None and {g["home_idx"], g["away_idx"]} == {a, b}:
+            hp, ap = g["home_points"], g["away_points"]
+            if g["home_idx"] != a:
+                hp, ap = ap, hp
+            return {"home": a, "away": b, "home_points": hp, "away_points": ap,
+                    "winner": a if hp > ap else b, "neutral": not home_field,
+                    "real": True}
         edge = p.hfa if home_field else 0.0
         hp, ap = _score(rng, p.rating_scale * (eff[a] - eff[b]) + edge, p)
         return {"home": a, "away": b, "home_points": hp, "away_points": ap,
@@ -614,13 +636,14 @@ def sample_season(state: SeasonState, seed: int | None = None,
 
     rounds = []
     if len(seeds) == 12:
-        first = [play(seeds[i], seeds[j], True) for i, j in ((4, 11), (5, 10), (6, 9), (7, 8))]
+        first = [play(seeds[i], seeds[j], True, k)
+                 for k, (i, j) in enumerate(((4, 11), (5, 10), (6, 9), (7, 8)))]
         w = [g["winner"] for g in first]
-        quarters = [play(seeds[0], w[3], False), play(seeds[1], w[2], False),
-                    play(seeds[2], w[1], False), play(seeds[3], w[0], False)]
+        quarters = [play(seeds[0], w[3], False, 4), play(seeds[1], w[2], False, 5),
+                    play(seeds[2], w[1], False, 6), play(seeds[3], w[0], False, 7)]
         q = [g["winner"] for g in quarters]
-        semis = [play(q[0], q[3], False), play(q[1], q[2], False)]
-        final = [play(semis[0]["winner"], semis[1]["winner"], False)]
+        semis = [play(q[0], q[3], False, 8), play(q[1], q[2], False, 9)]
+        final = [play(semis[0]["winner"], semis[1]["winner"], False, 10)]
         rounds = [{"name": "First round", "games": first},
                   {"name": "Quarterfinals", "games": quarters},
                   {"name": "Semifinals", "games": semis},

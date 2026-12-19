@@ -85,14 +85,18 @@ def played_through(state) -> int:
     return week
 
 
-def subnav(teams) -> str:
+def subnav(teams, post=False) -> str:
     """Links to every page beyond a team's guide, for the strip under the
     masthead. The paths are from the site root; the build rewrites them for
-    each page's depth."""
+    each page's depth. ``post`` leads with the bracket and the bowls once
+    the playoff is seeded."""
     from ..config import POWER_CONFERENCES
     confs = sorted(conferences(teams),
                    key=lambda c: (c not in POWER_CONFERENCES, _SHORT_CONF.get(c, c)))
     links = [("/this-week/", "This week"), ("/cfp-rankings/", "CFP rankings")]
+    if post:
+        links = [("/playoff/", "Playoff"), ("/bowls/", "Bowls"),
+                 ("/this-week/", "This week"), ("/cfp-rankings/", "CFP rankings")]
     links += [(f"/conference/{conf_slug(c)}/", _SHORT_CONF.get(c, c)) for c in confs]
     links.append(("/teams/", "All teams"))
     return "".join(f'<a href="{href}">{html.escape(name)}</a>' for href, name in links)
@@ -260,6 +264,9 @@ def home_questions(state, n_sims, race=()):
 
 
 def home_head(state, n_sims, race=(), card=None):
+    from . import post
+    if post.seeded(state):
+        return post.home_head(state, n_sims, card)
     week = state.default_week() or state.current_week()
     desc = (f"College Football Playoff odds for all 138 teams, and which "
             f"{week_games(state, week)} move them. Every remaining {state.year} game "
@@ -523,6 +530,10 @@ STILL_WEEK = 9
 
 
 def team_head(state, team, payload, week, card=None):
+    from . import post
+    if post.seeded(state):
+        return post.team_head(state, team, payload, card,
+                              post.card_story(state, team)["alt"])
     h = payload["headline"]
     w, l, _, _, _ = record(state, team.idx)
     p = _pct(h["make_playoff"]["p"])
@@ -573,6 +584,9 @@ def card_story(state, team, payload, week):
     0.00%. Then this week's call for that same number: the game to root for,
     or failing one worth calling, the team's own game.
     """
+    from . import post
+    if post.seeded(state):
+        return post.card_story(state, team)
     h = payload["headline"]
     conf = team.conference or ""
     indie = not conf or "independent" in conf.lower()
@@ -712,6 +726,9 @@ def team_questions(state, team, payload, week, plain=False):
 
 def team_body(state, team, payload, week):
     """The line shown while the page is still loading."""
+    from . import post
+    if post.seeded(state):
+        return post.team_body(state, team)
     h = payload["headline"]
     return f"""<h2>{html.escape(team.school)} playoff odds</h2>
 <p>{html.escape(team.school)} makes the College Football Playoff in
@@ -721,6 +738,9 @@ def team_body(state, team, payload, week):
 
 def team_writeup(state, team, payload, week):
     """The written page, which stays on screen once the app has loaded."""
+    from . import post
+    if post.seeded(state):
+        return post.team_writeup(state, team, payload)
     h = payload["headline"]
     school = html.escape(team.school)
     conf = html.escape(team.conference or "")
@@ -840,6 +860,9 @@ def _team_row(school, logo, odds=None, best=1.0, pos=None):
 
 def home_body(state, teams, n_sims, race=(), bubble=(), stakes=None,
               league=None, projection=None):
+    from . import post
+    if post.seeded(state):
+        return post.home_body(state, teams, n_sims)
     week = state.current_week()
     logos = {t.school: t.logo for t in teams}
     best = race[0][1] if race else 1.0
@@ -1155,6 +1178,9 @@ def _stakes_home(state, stakes) -> str:
 
 
 def this_week_head(state, n_sims, card=None):
+    from . import post
+    if post.seeded(state):
+        return post.this_week_head(state, n_sims, card)
     week = state.default_week() or state.current_week()
     if is_title_week(state, week):
         title = (f"Conference championship games {state.year}: what each "
@@ -1179,6 +1205,9 @@ def this_week_head(state, n_sims, card=None):
 
 
 def this_week_body(state, n_sims, stakes):
+    from . import post
+    if post.seeded(state):
+        return post.this_week_body(state, n_sims)
     week = state.default_week() or state.current_week()
     title = is_title_week(state, week)
     rows = stakes.week(week, expected=True, byes=title) if stakes else []
@@ -1909,6 +1938,9 @@ def _and(items) -> str:
 
 
 def conference_head(state, conf, rows, n_sims, pairs=None, card=None):
+    from . import post
+    if post.seeded(state):
+        return post.conference_head(state, conf, rows, card)
     url = f"{SITE_URL}/conference/{conf_slug(conf)}/"
     title = (f"{conf} championship game scenarios {state.year}: tiebreakers, "
              f"clinching, odds")
@@ -2650,7 +2682,9 @@ def clinch_question(state, team, week, name):
 
 
 def conference_body(state, conf, rows, n_sims, pairs=None, stakes=None):
-    from . import clinch
+    from . import clinch, post
+    if post.seeded(state):
+        return post.conference_body(state, conf, rows)
     fbs = {t.school for t in state.fbs_teams}
     by_idx = {t.idx: t for t in state.teams}
     names = {i: t.school for i, t in by_idx.items()}
@@ -2857,6 +2891,16 @@ def rankings_questions(state, projection):
 def rankings_head(state, projection, n_sims, card=None):
     ranks, cfp_week = _cfp(state)
     url = f"{SITE_URL}/cfp-rankings/"
+    from . import post
+    if ranks and post.seeded(state):
+        title = (f"Final CFP rankings {state.year}: the committee's top 25 and the "
+                 f"playoff field")
+        desc = (f"The College Football Playoff committee's final top 25 of "
+                f"{state.year}, the 12-team field it picked and each team's chance "
+                f"to win the national title.")
+        return _head(title, desc, url, card=card, card_alt="Final CFP rankings",
+                     ld=[_page_ld(title, desc, url),
+                         _crumbs([(SITE_NAME, SITE_URL + "/"), ("CFP rankings", url)])])
     if ranks and not _ahead(state, projection):
         title = (f"CFP rankings, week {cfp_week} ({state.year}): top 25 and the "
                  f"playoff bracket today")
@@ -2956,13 +3000,24 @@ played for the committee to rank teams.</p>
     by_idx = {t.idx: t for t in state.teams}
     fbs = {t.school for t in state.fbs_teams}
     chance = dict(odds)
+    odds_head = "Final playoff odds"
+    from . import post
+    if post.seeded(state):
+        # The field is set, so what is left to say is who wins it.
+        pv = post.view(state)
+        chance = {by_idx[i].school: o[3] for i, o in zip(pv["seeds"], pv["odds"])}
+        odds_head = "Title odds"
     now = datetime.now(timezone.utc)
     ahead = _ahead(state, projection)
     if ranks and not ahead:
         order = [i for i in sorted(ranks, key=ranks.get) if i in by_idx][:25]
         field = _committee_field(state, projection, ranks) if projection else None
-        h1 = "CFP rankings"
-        said = (f"The selection committee's top 25, week {cfp_week} of the "
+        h1 = "Final CFP rankings" if post.seeded(state) else "CFP rankings"
+        said = (f"The selection committee's final top 25 of the {state.year} season, "
+                f"with each playoff team's chance to win the title. "
+                f'<a href="../playoff/">The bracket, round by round</a>.'
+                if post.seeded(state) else
+                f"The selection committee's top 25, week {cfp_week} of the "
                 f"{state.year} season. Updated {now:%B} {now.day}.")
     else:
         order = [i for i in projection["order"] if i in by_idx][:25]
@@ -3003,7 +3058,7 @@ played for the committee to rank teams.</p>
     head = ('<tr><th class="rk">Rank</th>'
             + ('<th class="mv">Move</th>' if ahead else "")
             + '<th>Team</th><th class="num">Record</th>'
-            '<th class="num">Final playoff odds</th></tr>')
+            f'<th class="num">{odds_head}</th></tr>')
 
     return f"""<h1>{h1}</h1>
 <p class="foot">{said}</p>

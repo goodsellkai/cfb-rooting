@@ -422,6 +422,7 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                    rating, conf_id, div_id, is_fbs,
                    g_home, g_away, g_neutral, g_conf, g_status, g_hpts, g_apts,
                    remaining_idx, ccg_open,
+                   fix_seeds, slot_won, cfp_open, cfp_home,
                    conf_teams_ptr, conf_teams, conf_games_ptr, conf_games,
                    conf_has_ccg, conf_crowns, conf_n_div, conf_is_power,
                    conf_fixed_ccg,
@@ -447,7 +448,7 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                    h2h_depth,
                    n_byes, bid_rule, champion_byes, nd_idx,
                    out_hw, out_metrics,
-                   h_wins, h_wins_made, h_seed, h_rank, h_rec):
+                   h_wins, h_wins_made, h_seed, h_rank, h_rec, h_meet, h_beat):
     n_teams = rating.shape[0]
     n_conf = conf_has_ccg.shape[0]
     n_g = g_home.shape[0]
@@ -512,6 +513,8 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
         seeds = np.zeros(field, dtype=np.int32)
         reseed = np.zeros(field, dtype=np.int32)
         reached = np.zeros(field, dtype=np.uint8)
+        bw = np.full(11, -1, dtype=np.int32)     # each bracket game's winner
+        seeded = fix_seeds[0] >= 0
         picked = np.zeros(n_teams, dtype=np.uint8)
         # The committee's ranking, moved a week at a time, and the weekly fits.
         base = np.zeros(n_teams, dtype=np.float64)
@@ -961,37 +964,56 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                         n_rest += 1
                 for k in range(n_sel):
                     seeds[k] = reseed[k]
+            # Once the committee has seeded the real field, that is the field.
+            if seeded:
+                for k in range(field):
+                    seeds[k] = fix_seeds[k]
+                n_sel = field
             for k in range(n_sel):
                 seed_of[seeds[k]] = k + 1
                 reached[k] = 1
             for k in range(n_byes):
                 reached[k] = 2  # a bye is a free trip to the quarterfinal
 
-            # 7. Bracket
+            # 7. Bracket. A game already played keeps its winner. With the
+            # real field, who meets whom in each round is kept too.
+            for k in range(11):
+                bw[k] = -1
             if n_sel == field:
-                w1 = _play(seeds, 4, 11, eff, scale, hfa, sigma, True)
+                w1 = _bplay(0, 4, 11, True, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 0, h_meet, h_beat, c, seeded)
                 reached[w1] = 2
-                w2 = _play(seeds, 5, 10, eff, scale, hfa, sigma, True)
+                w2 = _bplay(1, 5, 10, True, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 0, h_meet, h_beat, c, seeded)
                 reached[w2] = 2
-                w3 = _play(seeds, 6, 9, eff, scale, hfa, sigma, True)
+                w3 = _bplay(2, 6, 9, True, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 0, h_meet, h_beat, c, seeded)
                 reached[w3] = 2
-                w4 = _play(seeds, 7, 8, eff, scale, hfa, sigma, True)
+                w4 = _bplay(3, 7, 8, True, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 0, h_meet, h_beat, c, seeded)
                 reached[w4] = 2
 
-                q1 = _play(seeds, 0, w4, eff, scale, hfa, sigma, False)
+                q1 = _bplay(4, 0, w4, False, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 1, h_meet, h_beat, c, seeded)
                 reached[q1] = 3
-                q2 = _play(seeds, 1, w3, eff, scale, hfa, sigma, False)
+                q2 = _bplay(5, 1, w3, False, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 1, h_meet, h_beat, c, seeded)
                 reached[q2] = 3
-                q3 = _play(seeds, 2, w2, eff, scale, hfa, sigma, False)
+                q3 = _bplay(6, 2, w2, False, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 1, h_meet, h_beat, c, seeded)
                 reached[q3] = 3
-                q4 = _play(seeds, 3, w1, eff, scale, hfa, sigma, False)
+                q4 = _bplay(7, 3, w1, False, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 1, h_meet, h_beat, c, seeded)
                 reached[q4] = 3
 
-                s1 = _play(seeds, q1, q4, eff, scale, hfa, sigma, False)
+                s1 = _bplay(8, q1, q4, False, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 2, h_meet, h_beat, c, seeded)
                 reached[s1] = 4
-                s2 = _play(seeds, q2, q3, eff, scale, hfa, sigma, False)
+                s2 = _bplay(9, q2, q3, False, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 2, h_meet, h_beat, c, seeded)
                 reached[s2] = 4
-                ch = _play(seeds, s1, s2, eff, scale, hfa, sigma, False)
+                ch = _bplay(10, s1, s2, False, seeds, eff, scale, hfa, sigma,
+                            slot_won, bw, 3, h_meet, h_beat, c, seeded)
                 reached[ch] = 5
             else:
                 for k in range(field):
@@ -1006,6 +1028,9 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
             for k in range(ccg_open.shape[0]):
                 cf = ccg_open[k]
                 out_hw[s, n_rem + k] = 1 if ccg_w[cf] == conf_fixed_ccg[cf, 0] else 0
+            n_cc_open = ccg_open.shape[0]
+            for k in range(cfp_open.shape[0]):
+                out_hw[s, n_rem + n_cc_open + k] = 1 if bw[cfp_open[k]] == cfp_home[k] else 0
 
             max_w = h_wins.shape[2] - 1
             max_r = h_rank.shape[2] - 1
@@ -1060,6 +1085,25 @@ def simulate_batch(n_sims, sims_per_chunk, seed,
                     w = max_w
                 for m in range(N_METRICS):
                     h_rec[c, j, w, m] += out_metrics[s, m, j]
+
+
+@njit(cache=True, inline="always")
+def _bplay(k, i, j, home_field, seeds, eff, scale, hfa, sigma, slot_won, bw,
+           rnd, h_meet, h_beat, c, keep):
+    """Bracket game ``k`` between seed slots ``i`` and ``j``, the first at
+    home in the first round. Its real winner if it has been played. With
+    ``keep``, the meeting and its result are tallied by seed and round."""
+    won = slot_won[k]
+    if won >= 0:
+        w = i if seeds[i] == won else j
+    else:
+        w = _play(seeds, i, j, eff, scale, hfa, sigma, home_field)
+    bw[k] = seeds[w]
+    if keep:
+        h_meet[c, i, rnd, j] += 1
+        h_meet[c, j, rnd, i] += 1
+        h_beat[c, w, rnd, j if w == i else i] += 1
+    return w
 
 
 @njit(cache=True, inline="always")

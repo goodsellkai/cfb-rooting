@@ -148,6 +148,19 @@ def load_season(year: int | None = None, *, live: bool = False,
     except Exception:  # noqa: BLE001
         pass
 
+    # The bowls and the playoff, once ESPN lists them. Nothing in the
+    # regular season reads these; the bracket does once its seeds are set.
+    if source == "ESPN":
+        try:
+            post = espn_season.postseason(year, live=live, force=force)
+        except Exception as exc:  # noqa: BLE001
+            post = []
+            state.notes.append(f"ESPN's bowl and playoff schedule was unavailable ({exc}).")
+        for g in post:
+            g["home_idx"] = by_espn.get(g["home_id"])
+            g["away_idx"] = by_espn.get(g["away_id"])
+        state.postseason = post
+
     try:
         state.fcs_games = fcs if fcs is not None else src.fcs_games(force=force)
     except Exception as exc:  # noqa: BLE001

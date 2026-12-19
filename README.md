@@ -166,6 +166,17 @@ Dame if it is ranked in the top 12, and the rest at large. Seeding is straight
 off the ranking and the top four seeds get byes. Earlier seasons ran different
 rules, which the code keeps for backtests.
 
+## After selection Sunday
+
+Once the committee has seeded the field, the simulation plays the real
+bracket: the twelve teams in their real seeds, and every playoff game already
+played kept as it ended. A playoff game whose two teams are set is one more
+game to root for, so a playoff team's guide ranks the other games by what they
+do to its chances of each round, and its page shows who it is likely to meet
+in each round and its chance against each. Bowl games move nothing in the
+playoff, so they are not simulated; each gets the chance one game has from the
+two teams' ratings and where it is played, and the margin that goes with it.
+
 ## Turning simulations into a guide
 
 For each remaining game and each metric, the guide reports the probability if

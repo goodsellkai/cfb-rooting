@@ -211,7 +211,8 @@ store = Store()
 # the p-values and the counts behind them, never reaches the screen, and
 # sending it costs more than everything else on the page put together.
 GAME_KEYS = ("home", "away", "home_idx", "away_idx", "week", "neutral",
-             "p_home_win", "start_date", "time_set", "broadcast", "title_game")
+             "p_home_win", "start_date", "time_set", "broadcast", "title_game",
+             "cfp")
 SWING_KEYS = ("p_if_home", "p_if_away", "delta", "lo", "hi", "home",
               "sig_week", "sig_all", "reliable")
 # The rounds of the bracket are odds a team page shows, not measures it
@@ -220,15 +221,61 @@ SWING_METRICS = frozenset(METRIC_NAMES) - {"reach_quarterfinal", "reach_semifina
                                            "reach_title_game"}
 
 
-def _slim(games, points=False):
+def _slim(games, points=False, metrics=SWING_METRICS):
     out = []
     for g in games:
         keys = GAME_KEYS + (("home_points", "away_points") if points else ())
         row = {k: g[k] for k in keys if k in g}
         row["swings"] = {m: {k: s[k] for k in SWING_KEYS if k in s}
-                         for m, s in g["swings"].items() if m in SWING_METRICS}
+                         for m, s in g["swings"].items() if m in metrics}
         out.append(row)
     return out
+
+
+def post_payload(s: SeasonState, league: LeagueResults | None) -> dict | None:
+    """The bowls and the playoff, once ESPN lists them: every game with its
+    chance and the model's margin, and once the field is seeded each playoff
+    team's odds by round and who it meets in each."""
+    from ..data import bracket as B
+    from ..model import projected_margin, win_probability
+    if not s.postseason:
+        return None
+    order = s.bracket()
+    B.place(s.postseason, order)
+    p = s.params
+    games = []
+    for g in s.postseason:
+        h, a = g.get("home_idx"), g.get("away_idx")
+        both = h is not None and a is not None
+        row = {"id": g["id"], "kind": g["kind"], "round": g.get("round"),
+               "slot": g.get("slot"), "bowl": g.get("bowl"),
+               "start": g["start_date"], "time_set": g.get("time_set", True),
+               "tv": g.get("broadcast", ""), "venue": g.get("venue", ""),
+               "city": g.get("city", ""), "neutral": g["neutral_site"],
+               "home": h, "away": a,
+               "home_name": g["home_team"] if h is not None else None,
+               "away_name": g["away_team"] if a is not None else None,
+               "home_seed": g.get("home_seed"), "away_seed": g.get("away_seed"),
+               "done": bool(g.get("completed")),
+               "home_points": g.get("home_points"), "away_points": g.get("away_points")}
+        if both:
+            rh, ra = s.teams[h].rating, s.teams[a].rating
+            row["p_home"] = float(win_probability(rh, ra, g["neutral_site"], p))
+            row["margin"] = float(projected_margin(rh, ra, g["neutral_site"], p))
+        games.append(row)
+    out = {"week": s.post_week(), "seeds": order, "games": games}
+    if order and league is not None and league.seeds == order:
+        n = max(league.n_sims, 1)
+        cols = {int(t): j for j, t in enumerate(league.fbs_idx)}
+        rounds = ("reach_quarterfinal", "reach_semifinal", "reach_title_game",
+                  "win_national_title")
+        mi = [league.metric_names.index(m) for m in rounds]
+        out["odds"] = [[league.team_counts[cols[t], m] / n for m in mi] for t in order]
+        meet, beat = league.path_meet, league.path_beat
+        out["meet"] = (meet / n).tolist()
+        out["beat"] = np.where(meet > 0, beat / np.maximum(meet, 1), 0.0).tolist()
+        out["n_sims"] = league.n_sims
+    return _clean(out)
 
 
 def _clean(obj):
@@ -263,11 +310,19 @@ def _season_payload(s: SeasonState) -> dict:
     title_weeks = [w for w in weeks
                    if all(g["is_ccg"] for g in s.games if g["week"] == w)]
     diag = s.diagnostics
+    post = post_payload(s, store.league)
+    s.post = post
+    seeded = bool(post and post.get("odds"))
+    if seeded and s.playoff_games():
+        weeks = sorted(set(weeks) | {s.post_week()})
     return _clean({
         "year": s.year,
         "current_week": s.current_week(),
-        "default_week": s.default_week(),
+        # Once the playoff is seeded its games are the slate a guide opens on.
+        "default_week": (s.post_week() if seeded and s.playoff_games()
+                         else s.default_week()),
         "weeks": weeks,
+        "post": post,
         "title_weeks": title_weeks,
         "games_played": played,
         "games_remaining": remaining,
@@ -331,6 +386,9 @@ def _season_payload(s: SeasonState) -> dict:
 
 
 def _guide_payload(guide, res, s: SeasonState) -> dict:
+    # Once the playoff is seeded its rounds are what a guide is about, and
+    # there are only a few games left to carry them.
+    keep = frozenset(METRIC_NAMES) if s.bracket() else SWING_METRICS
     return _clean({
         "team": guide.team,
         "n_sims": guide.n_sims,
@@ -349,8 +407,8 @@ def _guide_payload(guide, res, s: SeasonState) -> dict:
                      for k, v in guide.headline.items()},
         "wins_distribution": guide.wins_distribution,
         "seed_distribution": guide.seed_distribution,
-        "own_games": _slim([g.as_dict() for g in guide.own_games]),
-        "games": _slim([g.as_dict() for g in guide.games]),
+        "own_games": _slim([g.as_dict() for g in guide.own_games], metrics=keep),
+        "games": _slim([g.as_dict() for g in guide.games], metrics=keep),
         "league": league_all(s, res),
         "by_record": _by_record(res, s),
         "title_game": _title_game(res),
