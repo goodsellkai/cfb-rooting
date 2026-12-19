@@ -1526,3 +1526,65 @@ def matchup_body(state, g):
 </div>
 {P._faq_html(matchup_questions(state, g))}
 {links}"""
+
+
+
+# Every team
+
+def _status_cell(state, t) -> str:
+    """Where a team's season stands, in a few words."""
+    kind, g = role(state, t.idx)
+    if kind == "playoff":
+        gone = out_of_it(state, t.idx)
+        k = seed_of(state, t.idx)
+        if gone:
+            return f"Playoff, No. {k} seed: out in {html.escape(game_phrase(gone))}"
+        o = odds_of(state, t.idx)
+        return f"Playoff, No. {k} seed: {P._pct(o[3])} to win the title"
+    if kind == "bowl":
+        href = game_href(state, g, 1)
+        name = f'<a href="{href}">{html.escape(g["bowl"])}</a>' if href else html.escape(g["bowl"])
+        r = won(g, t.idx)
+        if r is not None:
+            return f"{name}: {'won' if r else 'lost'}"
+        return f"{name}: {P._pct(chance(g, t.idx), 0)} to win"
+    return "Season over"
+
+
+def teams_head(state, card=None):
+    url = f"{P.SITE_URL}/teams/"
+    title = (f"Every FBS team's {state.year} postseason: the playoff, bowl games "
+             f"and final records")
+    desc = (f"Where all {len(state.fbs_teams)} FBS teams' {state.year} seasons stand: "
+            f"each playoff team's title odds, each bowl team's game and its chance, "
+            f"and the records of the rest.")
+    return P._head(title, desc, url, card=card, card_alt="Every team's postseason",
+                   ld=[P._page_ld(title, desc, url),
+                       P._crumbs([(P.SITE_NAME, P.SITE_URL + "/"), ("Teams", url)])])
+
+
+def teams_body(state, teams):
+    by_conf: dict = {}
+    for t in teams:
+        by_conf.setdefault(t.conference or "Independent", []).append(t)
+    order = {"playoff": 0, "bowl": 1, "over": 2}
+    out = ""
+    for conf in sorted(by_conf):
+        rows = ""
+        for t in sorted(by_conf[conf], key=lambda t: (order[role(state, t.idx)[0]],
+                                                       -(full_record(state, t.idx)[0]),
+                                                       t.school)):
+            w, l = full_record(state, t.idx)
+            rows += (f'<tr><td><a href="../team/{P.slug(t.school)}/">{_logo(t, 20)}'
+                     f'{html.escape(t.school)}</a></td><td class="num">{w}-{l}</td>'
+                     f'<td>{_status_cell(state, t)}</td></tr>\n')
+        head = (f'<a href="../conference/{P.conf_slug(conf)}/">{html.escape(conf)}</a>'
+                if conf in P.conferences(teams) else html.escape(conf))
+        out += (f'<section>\n<h2>{head}</h2>\n<table><thead><tr>'
+                f'<th>Team</th><th class="num">Record</th><th>Postseason</th></tr></thead>\n'
+                f'<tbody>{rows}</tbody></table>\n</section>\n')
+    return f"""<h1>Every FBS team's postseason</h1>
+<p class="foot">Records count the title game and any bowl or playoff game played.</p>
+<div class="confs">
+{out}</div>
+<p><a href="../playoff/">The playoff bracket</a> &middot; <a href="../bowls/">Every bowl game</a></p>"""

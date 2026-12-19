@@ -909,6 +909,13 @@ played through the 12-team bracket. <a href="how-it-works/">Methodology</a></spa
 
 
 def teams_head(state, n_sims=None, card=None):
+    from . import post
+    if post.seeded(state):
+        return post.teams_head(state, card)
+    return _teams_head(state, n_sims, card)
+
+
+def _teams_head(state, n_sims=None, card=None):
     desc = (f"Playoff odds and a rooting guide for all 138 FBS teams, "
             f"updated through week {state.current_week()} of the {state.year} "
             f"season.")
@@ -940,6 +947,9 @@ def teams_head(state, n_sims=None, card=None):
 
 def teams_body(state, teams, odds=()):
     """Every team, by conference, with what the simulations give it."""
+    from . import post
+    if post.seeded(state):
+        return post.teams_body(state, teams)
     chance = dict(odds)
     by_conf: dict[str, list] = {}
     for t in teams:
@@ -1295,6 +1305,25 @@ def how_head(state, n_sims, card=None):
                               ("Methodology", url)])])
 
 
+def _post_method(state) -> str:
+    """What changes once the committee has seeded the field."""
+    from . import post
+    if not post.seeded(state):
+        return ""
+    return """<h2>After selection Sunday</h2>
+<p>Once the committee has seeded the field, every simulated season plays the
+real bracket: the twelve teams in their seeds, the first round at the higher
+seed and the rest at neutral sites. A playoff game already played keeps its
+result, so the odds move as soon as a game ends. A team's chance of each
+round is the share of brackets in which it gets there, and who it meets in
+each round is counted the same way.</p>
+<p>Bowl games are not simulated, since none of them changes the playoff.
+Each gets the chance a single game has from the two teams' ratings and
+where it is played, the same calculation behind every game's win chance on
+this site, and the margin that goes with it.</p>
+"""
+
+
 def how_body(state, n_sims):
     from ..config import CCG_LOSS_SHARE, ModelParams
     p = ModelParams()
@@ -1313,7 +1342,7 @@ share of those seasons in which it made the field.</p>
 <div><dt>Home-field edge</dt><dd>{p.hfa:.2f} points</dd></div>
 <div><dt>Playoff field</dt><dd>12 teams</dd></div>
 </dl>
-
+{_post_method(state)}
 <h2>One simulated season</h2>
 <ol class="steps">
 <li><h3>The games</h3>

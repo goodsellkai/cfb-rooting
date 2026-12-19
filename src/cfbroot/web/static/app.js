@@ -452,14 +452,15 @@ function postCardHTML(idx, pr) {
     return `<div class="postcard">
         <span class="pc-k">${g.slug ? `<a href="${BASE}bowls/${g.slug}/">${esc(postName(g))}</a>` : esc(postName(g))}</span>
         <span class="pc-vs">${home && !g.neutral ? "vs" : g.neutral ? "vs" : "at"} <span class="who" data-team="${opp}">${logo(opp, 22)}<b>${esc(team(opp).name)}</b>${recTag(opp)}</span></span>
-        <span class="pc-when">${esc(f ? "" : postWhen(g))}${tv}${where ? `<br>${esc(where)}` : ""}</span>
+        <span class="pc-when">${esc(f ? "" : postWhen(g))}${tv}${where && !f ? `<br>${esc(where)}` : ""}${f ? `<span class="pc-cbb" data-team="${idx}"></span>` : ""}</span>
         <span class="pc-n">${big}</span><span class="pc-l">${esc(small)}</span>
       </div>`;
   }
   return `<div class="postcard over">
       <span class="pc-k">Season over</span>
       <span class="pc-n">${r.w}-${r.l}</span><span class="pc-l">Final record</span>
-      <span class="pc-when"><a href="${BASE}bowls/">Every bowl game</a> &nbsp; <a href="${BASE}playoff/">The playoff</a></span>
+      <span class="pc-when"><a href="${BASE}bowls/">Every bowl game</a> &nbsp; <a href="${BASE}playoff/">The playoff</a>
+        <span class="pc-cbb" data-team="${idx}"></span></span>
     </div>`;
 }
 
@@ -1093,6 +1094,20 @@ function loadCbb() {
   return cbbSummary;
 }
 
+/** On the card of a team whose season is over, its basketball team: the
+ * season a fan can follow next. */
+async function cbbCard(idx) {
+  const slot = document.querySelector(`.pc-cbb[data-team="${idx}"]`);
+  const id = ((team(idx).logo || "").match(/\/(\d+)\.png/) || [])[1];
+  if (!slot || !id) return;
+  const s = await loadCbb();
+  const row = s && s.teams && s.teams[id];
+  if (!row || !slot.isConnected) return;
+  slot.innerHTML = `<br>Basketball is on: <a data-from="season-over"
+    href="${CBB_URL}/team/${encodeURIComponent(row[0])}/">${esc(team(idx).name)}'s NCAA
+    tournament odds, ${pct(row[1])}</a>`;
+}
+
 async function cbbBit(idx) {
   const id = ((team(idx).logo || "").match(/\/(\d+)\.png/) || [])[1];
   if (!id) return;
@@ -1512,6 +1527,7 @@ function render(newTeam) {
     renderTeamLine(idx);
     $("path").classList.add("pc");
     $("path").innerHTML = postCardHTML(idx, pr);
+    cbbCard(idx);
     $("outlook").hidden = true;
     $("results").hidden = true;
     return;
@@ -2273,6 +2289,7 @@ function renderLive() {
     if (pr && pr.kind !== "playoff") {
       renderTeamLine(teamIdx());
       $("path").innerHTML = postCardHTML(teamIdx(), pr);
+      cbbCard(teamIdx());
       return;
     }
   }
