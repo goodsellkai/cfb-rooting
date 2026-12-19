@@ -23,6 +23,13 @@ on:
     # The committee ranks on Tuesday evenings in November, and the simulation
     # reads its ranking, so the odds wait on a build after it.
     - cron: "5 2,3 * * 3"        # Tuesday 8pm and 9pm Central
+    # The playoff games that are not on a Friday or Saturday, so the bracket
+    # moves on the night of each rather than the morning after. The dates
+    # come round every year, which costs a spare build or two.
+    - cron: "35 4,5 31 12 *"     # after the Wednesday night quarterfinal
+    - cron: "5 21,22 31 12 *"    # after the New Year's Eve quarterfinal
+    - cron: "35 4,5 15 1 *"      # after the Thursday semifinal
+    - cron: "35 4,5 26 1 *"      # after the national championship
   workflow_dispatch:
     inputs:
       minutes:
