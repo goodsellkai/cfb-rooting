@@ -1608,6 +1608,9 @@ def robots() -> str:
 
 def llms_txt(state, teams, n_sims) -> str:
     """A plain text map of the site, for assistants that look for one."""
+    from . import post
+    if post.seeded(state):
+        return post.llms_txt(state, teams, n_sims)
     week = state.current_week()
     lines = [
         f"# {SITE_NAME}",

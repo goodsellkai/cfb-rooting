@@ -1514,6 +1514,11 @@ def matchup_body(state, g):
     strip = ""
     if p is not None and not g.get("done"):
         strip = _strip(state, [(a.idx, 1 - p), (h.idx, p)])
+    day = _et_date(g)
+    same = [x for x in matchup_games(state) if x is not g and _et_date(x) == day]
+    others = (f"<h2>Other games {_day_head(day)}</h2>\n<ol class=\"games\">"
+              + "".join(game_row(state, x, 2) for x in sorted(same, key=lambda x: _start(x) or ""))
+              + "</ol>") if same and day else ""
     links = (f'<p><a href="../">Every bowl game</a> &middot; <a href="../../playoff/">The playoff '
              f'bracket</a> &middot; <a href="../../team/{P.slug(a.school)}/">{html.escape(a.school)}</a>'
              f' &middot; <a href="../../team/{P.slug(h.school)}/">{html.escape(h.school)}</a></p>')
@@ -1524,6 +1529,7 @@ def matchup_body(state, g):
 <div class="matchup">{strip}
 <div class="mu-grid">{_side_panel(state, g, "away")}{_side_panel(state, g, "home")}</div>
 </div>
+{others}
 {P._faq_html(matchup_questions(state, g))}
 {links}"""
 
@@ -1588,3 +1594,47 @@ def teams_body(state, teams):
 <div class="confs">
 {out}</div>
 <p><a href="../playoff/">The playoff bracket</a> &middot; <a href="../bowls/">Every bowl game</a></p>"""
+
+
+
+def llms_txt(state, teams, n_sims) -> str:
+    """The plain text map of the site, once it is about the postseason."""
+    url = P.SITE_URL
+    lines = [
+        f"# {P.SITE_NAME}",
+        "",
+        f"> The {state.year} College Football Playoff round by round, from "
+        f"{P._sims(n_sims)} simulated brackets played from the real seeds, and "
+        f"every bowl game with the model's favorite and its chance to win.",
+        "",
+        "Each playoff team's page has its chance of every round, who it is "
+        "likely to meet in each and its chance against each, and which other "
+        "playoff games to root for. Each bowl team's page is about its bowl.",
+        "",
+        "## Pages",
+        "",
+        f"- [Home]({url}/): the bracket, the title odds and the week's games",
+        f"- [Playoff]({url}/playoff/): the bracket and each team's odds by round",
+        f"- [Bowls]({url}/bowls/): every bowl and playoff game with a pick, "
+        f"in date order or by confidence, and each conference's bowl record",
+        f"- [This week]({url}/this-week/): the next week of bowl and playoff games",
+        f"- [CFP rankings]({url}/cfp-rankings/): the committee's final top 25",
+        f"- [Methodology]({url}/how-it-works/): how the bracket and the bowls "
+        f"are worked out",
+        f"- [Every team]({url}/teams/): where each team's season stands",
+        "",
+        "## Games",
+        "",
+    ]
+    for g in sorted(matchup_games(state), key=lambda g: _start(g) or ""):
+        by_idx = _teams(state)
+        lines.append(f"- [{by_idx[g['away']].school} vs {by_idx[g['home']].school}, "
+                     f"{game_name(g)}]({url}/bowls/{game_slug(state, g)}/)")
+    lines += ["", "## Conferences", ""]
+    for c in P.conferences(teams):
+        lines.append(f"- [{c} in the postseason]({url}/conference/{P.conf_slug(c)}/)")
+    lines += ["", "## Teams", ""]
+    for t in sorted(teams, key=lambda t: t.school):
+        lines.append(f"- [{t.school}]({url}/team/{P.slug(t.school)}/): "
+                     f"{re.sub(r'<[^>]+>', '', _status_cell(state, t))}")
+    return "\n".join(lines) + "\n"
