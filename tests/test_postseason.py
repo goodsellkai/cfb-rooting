@@ -216,3 +216,29 @@ def test_setting_the_week_aside_takes_the_bracket_with_it(seeded):
     back = before_week(state, 6)
     assert back.postseason == [] and back.bracket() is None
     assert back.kernel_inputs().fix_seeds[0] == -1
+
+
+def test_each_game_with_both_teams_has_a_page(seeded):
+    state, league, seeds = seeded
+    by_idx = {t.idx: t for t in state.teams}
+    games = post.matchup_games(state)
+    slugs = {post.game_slug(state, g) for g in games}
+    assert "music-city-bowl" in slugs
+    first = f"playoff-{pages.slug(by_idx[seeds[11]].school)}-at-{pages.slug(by_idx[seeds[4]].school)}"
+    assert first in slugs                      # played, so its page says the score
+    assert all(post.game_slug(state, g) is None for g in state.post["games"]
+               if g.get("home") is None or g.get("away") is None)
+    played = next(g for g in games if post.game_slug(state, g) == first)
+    assert "final score" in post.matchup_head(state, played)
+    assert "beat" in post.matchup_body(state, played)
+    bowl = next(g for g in games if post.game_slug(state, g) == "music-city-bowl")
+    head = post.matchup_head(state, bowl)
+    assert "prediction" in head and "Who is favored" in head
+    body = post.matchup_body(state, bowl)
+    assert 'class="mu-side"' in body and body.count('class="mu-side"') == 2
+
+
+def test_a_list_links_each_game_to_its_page(seeded):
+    state, league, seeds = seeded
+    body = post.bowls_body(state, league.n_sims)
+    assert 'href="../bowls/music-city-bowl/"' in body

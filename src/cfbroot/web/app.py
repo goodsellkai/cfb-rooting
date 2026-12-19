@@ -263,6 +263,10 @@ def post_payload(s: SeasonState, league: LeagueResults | None) -> dict | None:
             row["p_home"] = float(win_probability(rh, ra, g["neutral_site"], p))
             row["margin"] = float(projected_margin(rh, ra, g["neutral_site"], p))
         games.append(row)
+    from .post import game_slug
+    for row in games:
+        # where the game's own page is, for a page that links to it from script
+        row["slug"] = game_slug(s, row)
     out = {"week": s.post_week(), "seeds": order, "games": games}
     if order and league is not None and league.seeds == order:
         n = max(league.n_sims, 1)

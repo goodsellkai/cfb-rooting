@@ -450,7 +450,7 @@ function postCardHTML(idx, pr) {
     }
     const tv = g.tv && !f ? `, ${esc(g.tv)}` : "";
     return `<div class="postcard">
-        <span class="pc-k">${esc(postName(g))}</span>
+        <span class="pc-k">${g.slug ? `<a href="${BASE}bowls/${g.slug}/">${esc(postName(g))}</a>` : esc(postName(g))}</span>
         <span class="pc-vs">${home && !g.neutral ? "vs" : g.neutral ? "vs" : "at"} <span class="who" data-team="${opp}">${logo(opp, 22)}<b>${esc(team(opp).name)}</b>${recTag(opp)}</span></span>
         <span class="pc-when">${esc(f ? "" : postWhen(g))}${tv}${where ? `<br>${esc(where)}` : ""}</span>
         <span class="pc-n">${big}</span><span class="pc-l">${esc(small)}</span>

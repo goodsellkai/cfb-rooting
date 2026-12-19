@@ -237,6 +237,14 @@ def write_front(out: Path, state, teams, n_sims: int, standing,
                 render(template, head(state, n_sims, card), body(state, n_sims),
                        1, info=True),
                 encoding="utf-8")
+        # Each game with both teams known has a page of its own.
+        for g in post.matchup_games(state):
+            where = out / "bowls" / post.game_slug(state, g)
+            where.mkdir(parents=True, exist_ok=True)
+            (where / "index.html").write_text(
+                render(template, post.matchup_head(state, g, card),
+                       post.matchup_body(state, g), 2, info=True),
+                encoding="utf-8")
     ranked = out / "cfp-rankings"
     ranked.mkdir(exist_ok=True)
     (ranked / "index.html").write_text(

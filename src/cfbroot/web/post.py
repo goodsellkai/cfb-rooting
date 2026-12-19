@@ -338,12 +338,12 @@ def _box(state, k, depth) -> str:
                      f'{others} other{"s" if others > 1 else ""}</span><b>{_pct0(rest)}</b></li>')
         strip = _strip(state, cands)
         kind = "open"
-    head = _box_head(state, k, g)
+    head = _box_head(state, k, g, depth)
     return (f'<div class="bx {kind}" data-k="{k}">{head}{strip}'
             f'<ol class="bx-t">{rows}</ol></div>')
 
 
-def _box_head(state, k, g) -> str:
+def _box_head(state, k, g, depth=0) -> str:
     rnd = B.ROUND[k]
     if g is None:
         name = {2: "Semifinal", 3: "National championship"}.get(rnd, "")
@@ -354,6 +354,9 @@ def _box_head(state, k, g) -> str:
         name = f"At {html.escape(host.school)}" if host else "First round"
     else:
         name = html.escape(g.get("bowl") or B.ROUND_SHORT[rnd])
+    href = game_href(state, g, depth)
+    if href:
+        name = f'<a href="{href}">{name}</a>'
     when = ("Final" if g.get("done") else kick_html(g, state))
     return f'<div class="bx-h"><b>{name}</b>{when}</div>'
 
@@ -500,6 +503,26 @@ def _pick_cell(state, g) -> str:
             f'<b>{_pct0(q)}</b><small>{_margin_text(state, g)}</small></span>')
 
 
+def game_slug(state, g) -> str | None:
+    """Where a game's own page is, once both its teams are known: its bowl,
+    or for a first-round playoff game its two teams, which is how each is
+    searched for."""
+    by_idx = _teams(state)
+    h, a = by_idx.get(g.get("home")), by_idx.get(g.get("away"))
+    if h is None or a is None:
+        return None
+    if g["kind"] == "cfp" and g.get("round") == 0:
+        return f"playoff-{P.slug(a.school)}-at-{P.slug(h.school)}"
+    if g["kind"] == "cfp" and g.get("round") == 3:
+        return "national-championship"
+    return P.slug(g["bowl"].replace("'", "")) if g.get("bowl") else None
+
+
+def game_href(state, g, depth) -> str | None:
+    slug = game_slug(state, g)
+    return f'{"../" * depth}bowls/{slug}/' if slug else None
+
+
 def game_row(state, g, depth, day=False, mine=None) -> str:
     """One bowl or playoff game: when, which, the two teams, the pick.
     ``mine`` marks the row of that team's game."""
@@ -509,9 +532,12 @@ def game_row(state, g, depth, day=False, mine=None) -> str:
     kind = (" cfp" if g["kind"] == "cfp" else "") + (
         " mine" if mine is not None and mine in (g.get("home"), g.get("away")) else "")
     when = ("" if g.get("done") and not day else kick_html(g, state, day=day))
+    href = game_href(state, g, depth)
+    name = (f'<a href="{href}">{html.escape(game_name(g))}</a>' if href
+            else html.escape(game_name(g)))
     return (f'<li class="gm{kind}" data-conf="{conf if conf == "" else f"{conf:.4f}"}" '
             f'data-start="{html.escape(_start(g) or "")}">'
-            f'<span class="gw"><b>{html.escape(game_name(g))}</b>{when}'
+            f'<span class="gw"><b>{name}</b>{when}'
             f'<small>{where}</small></span>'
             f'<span class="gteams">{_team_cell(state, g, "away", depth)}'
             f'{_team_cell(state, g, "home", depth)}</span>'
@@ -616,6 +642,15 @@ def upcoming(state, days=None, limit=None) -> list:
     return out[:limit] if limit else out
 
 
+def latest(state, days=3) -> list:
+    """Games finished in the last few days, latest first."""
+    now = datetime.now(timezone.utc)
+    out = [g for g in view(state)["games"] if g.get("done") and _start(g)
+           and datetime.fromisoformat(_start(g).replace("Z", "+00:00"))
+           >= now - timedelta(days=days)]
+    return sorted(out, key=lambda g: _start(g), reverse=True)
+
+
 def week_ahead(state) -> tuple:
     """The next week of games, and whether it starts now. Before the bowls
     begin it is the first week of them rather than an empty list."""
@@ -698,6 +733,10 @@ def home_body(state, teams, n_sims):
     post = view(state)
     bowls, soon = week_ahead(state)
     bowls_html = games_by_day(state, bowls, 0) if bowls else ""
+    recent = latest(state)
+    results = (f'<h3 class="dayh">Latest results</h3>\n<ol class="games">'
+               + "".join(game_row(state, g, 0, day=True) for g in recent)
+               + "</ol>") if recent else ""
     week_head = ("This week's bowl and playoff games" if soon
                  else "The first week of bowl games")
     return f"""<div class="hero">
@@ -731,6 +770,7 @@ for, or start with one of these.</p>
 
 <section class="bowls-home">
 <h2>{week_head}</h2>
+{results}
 {bowls_html or '<p class="foot">No games in the next week.</p>'}
 <p class="foot"><a href="bowls/">All {sum(1 for g in post["games"] if g["kind"] == "bowl")} bowl games, with picks</a></p>
 </section>
@@ -1022,8 +1062,11 @@ def team_lead(state, team) -> str:
         venue = html.escape(g.get("venue") or "")
         city = html.escape(g.get("city") or "")
         place = (f" at {venue}" if venue else "") + (f" in {city}" if city else "")
+        href = game_href(state, g, 2)
+        bowl = html.escape(g["bowl"])
+        bowl = f'<a href="{href}">{bowl}</a>' if href else bowl
         return (f"<p>{school} ({w}-{l}{ranked}) plays {_link(state, opp, 2)} ({ow}-{ol}) "
-                f"in the {html.escape(g['bowl'])} {html.escape(when_phrase(g))}{place}. "
+                f"in the {bowl} {html.escape(when_phrase(g))}{place}. "
                 f"{school} wins in {P._pct(chance(g, team.idx))} of simulations."
                 + f"{edge}</p>")
     six = " It did not reach the six wins a bowl takes." if w < 6 else ""
@@ -1215,6 +1258,16 @@ def card_story(state, team):
     else:
         number, unit, label = f"{w}-{l}", "", ["final record", str(state.year)]
         line, said = [("t", "Every bowl game, with picks")], ""
+        g = out_of_it(state, team.idx) if kind == "playoff" else (g if kind == "bowl" else None)
+        if g and g.get("done"):
+            opp = g["away"] if g["home"] == team.idx else g["home"]
+            mine = g["home_points"] if g["home"] == team.idx else g["away_points"]
+            theirs = g["away_points"] if g["home"] == team.idx else g["home_points"]
+            verb = "Beat" if mine > theirs else "Lost to"
+            score = f"{max(mine, theirs)}-{min(mine, theirs)}"
+            line = [("t", f"{verb} "), ("logo", opp),
+                    ("t", f"{by_idx[opp].school} {score}, {game_name(g)}")]
+            said = f"{verb} {by_idx[opp].school} {score} in {game_phrase(g)}."
     alt = f"{team.school}, {rec}: {number}{unit} {' '.join(label)}. {said}"
     return {"abbr": team.abbreviation or team.school[:3].upper(),
             "record": rec, "number": number, "unit": unit, "label": label,
@@ -1296,3 +1349,180 @@ def conference_body(state, conf, rows):
 {table}
 <p class="otherconfs">Other conferences: {others}</p>
 <p><a href="../../bowls/">Every bowl game</a> &middot; <a href="../../">Back to the guide</a></p>"""
+
+
+
+# A game's own page
+
+def matchup_games(state) -> list:
+    """Every bowl and playoff game with both teams known, which is every
+    game with a page of its own."""
+    return [g for g in (view(state) or {}).get("games") or () if game_slug(state, g)]
+
+
+def _title(state, g) -> str:
+    by_idx = _teams(state)
+    a, h = by_idx[g["away"]].school, by_idx[g["home"]].school
+    rnd = g.get("round")
+    if g["kind"] == "cfp":
+        what = {0: "College Football Playoff first round",
+                3: "national championship"}.get(rnd) or f"{g.get('bowl')}, playoff {B.ROUND_SHORT[rnd].lower()}"
+    else:
+        what = g["bowl"]
+    if g.get("done"):
+        return f"{a} vs {h} final score: {what} {state.year}"
+    return f"{a} vs {h} prediction: {what} {state.year}, odds and pick"
+
+
+def _pick_sentence(state, g, link=True) -> str:
+    by_idx = _teams(state)
+    if g.get("done"):
+        hw = won(g, g["home"])
+        w, l = (g["home"], g["away"]) if hw else (g["away"], g["home"])
+        wp = g["home_points"] if hw else g["away_points"]
+        lp = g["away_points"] if hw else g["home_points"]
+        name = (lambda i: _link(state, i, 2)) if link else (lambda i: html.escape(by_idx[i].school))
+        return f"{name(w)} beat {name(l)} {wp}-{lp}."
+    p = g.get("p_home")
+    if p is None:
+        return ""
+    fav = g["home"] if p >= 0.5 else g["away"]
+    q = max(p, 1 - p)
+    pts = round(abs(g.get("margin") or 0) * 2) / 2
+    name = _link(state, fav, 2) if link else html.escape(by_idx[fav].school)
+    by = f", by {pts:g} points" if pts >= 0.5 else ", though the margin is even"
+    return f"The model has {name} winning in {P._pct(q)} of simulations{by}."
+
+
+def matchup_questions(state, g):
+    by_idx = _teams(state)
+    a, h = by_idx[g["away"]].school, by_idx[g["home"]].school
+    name = game_name(g)
+    where = ", ".join(x for x in (g.get("venue"), g.get("city")) if x)
+    out = []
+    if not g.get("done") and g.get("p_home") is not None:
+        out.append((f"Who is favored in {a} vs {h}?", _pick_sentence(state, g, link=False)))
+    else:
+        out.append((f"Who won {a} vs {h}?", _pick_sentence(state, g, link=False)))
+    when = when_phrase(g)[3:]
+    out.append((f"When is the {name}?", f"{when[:1].upper() + when[1:]}." if when else "Not set yet."))
+    if g.get("tv"):
+        out.append((f"What channel is {a} vs {h} on?", f"{g['tv']}."))
+    if where:
+        out.append((f"Where is the {name} played?", f"{where}."))
+    return out
+
+
+def matchup_head(state, g, card=None):
+    slug = game_slug(state, g)
+    url = f"{P.SITE_URL}/bowls/{slug}/"
+    title = _title(state, g)
+    by_idx = _teams(state)
+    a, h = by_idx[g["away"]].school, by_idx[g["home"]].school
+    desc = (f"{a} and {h} in {game_phrase(g)} {when_phrase(g)}. "
+            + _pick_sentence(state, g, link=False))
+    return P._head(title, desc, url, card=card, card_alt=title,
+                   ld=[P._page_ld(title, desc, url),
+                       P._crumbs([(P.SITE_NAME, P.SITE_URL + "/"),
+                                  ("Bowls", P.SITE_URL + "/bowls/"), (game_name(g), url)]),
+                       P._faq_ld(matchup_questions(state, g))])
+
+
+def _results_list(state, idx) -> str:
+    """A team's season, game by game, title game and postseason in."""
+    by_idx = _teams(state)
+    rows = []
+    for x in state.games:
+        if not x.get("completed") or idx not in (x["home_idx"], x["away_idx"]):
+            continue
+        home = x["home_idx"] == idx
+        opp = x["away_idx"] if home else x["home_idx"]
+        mine = x["home_points"] if home else x["away_points"]
+        theirs = x["away_points"] if home else x["home_points"]
+        rows.append((x["week"], "Title game" if x.get("is_ccg") else f"Week {x['week']}",
+                     opp, home or x.get("neutral"), mine, theirs))
+    for x in games_of(state, idx):
+        if x.get("done"):
+            home = x["home"] == idx
+            opp = x["away"] if home else x["home"]
+            mine = x["home_points"] if home else x["away_points"]
+            theirs = x["away_points"] if home else x["home_points"]
+            rows.append((99, game_name(x), opp, True, mine, theirs))
+    rows.sort(key=lambda r: r[0])
+    items = ""
+    for _, label, opp, vs, mine, theirs in rows:
+        t = by_idx.get(opp)
+        name = _link(state, opp, 2) if t else "?"
+        res = "W" if mine > theirs else "L"
+        items += (f'<li><span class="wk">{html.escape(label)}</span>'
+                  f'<span class="op">{"vs" if vs else "at"} {_logo(t, 16)}{name}</span>'
+                  f'<b class="{res.lower()}">{res} {mine}-{theirs}</b></li>')
+    return f'<ol class="results">{items}</ol>'
+
+
+def _side_panel(state, g, side) -> str:
+    by_idx = _teams(state)
+    idx = g[side]
+    t = by_idx[idx]
+    w, l = full_record(state, idx)
+    seed = g.get(f"{side}_seed")
+    rank = _rank(state, idx)
+    tags = []
+    if seed:
+        tags.append(f"No. {seed} seed")
+    elif rank and rank <= 25:
+        tags.append(f"CFP No. {rank}")
+    if t.conference:
+        tags.append(html.escape(t.conference))
+    p = chance(g, idx)
+    stake = ""
+    o = odds_of(state, idx) if g["kind"] == "cfp" else None
+    if o and not g.get("done") and g.get("round") is not None:
+        r = g["round"]
+        if o[r] > 0:
+            stake = (f'<p class="stake">National title odds {P._pct(o[3])} now, '
+                     f'{P._pct(o[3] / o[r])} with a win.</p>')
+    big = ""
+    if not g.get("done") and p is not None:
+        big = (f'<span class="mu-p">{100 * p:.0f}<small>%</small></span>'
+               f'<span class="mu-l">to win</span>')
+    elif g.get("done"):
+        pts = g[f"{side}_points"]
+        big = f'<span class="mu-p">{pts}</span><span class="mu-l">{"Won" if won(g, idx) else "Lost"}</span>'
+    return (f'<section class="mu-side"><div class="mu-top">{_logo(t, 44)}'
+            f'<div><h2><a href="../../team/{P.slug(t.school)}/">{html.escape(t.school)}</a></h2>'
+            f'<p class="mu-tag">{w}-{l}{", " if tags else ""}{", ".join(tags)}</p></div>'
+            f'<div class="mu-big">{big}</div></div>{stake}'
+            f'<h3>Season</h3>{_results_list(state, idx)}</section>')
+
+
+def matchup_body(state, g):
+    by_idx = _teams(state)
+    a, h = by_idx[g["away"]], by_idx[g["home"]]
+    venue = html.escape(g.get("venue") or "")
+    city = html.escape(g.get("city") or "")
+    place = (f" at {venue}" if venue else "") + (f" in {city}" if city else "")
+    now = datetime.now(timezone.utc)
+    if g.get("done"):
+        lead = (f"<p>{_pick_sentence(state, g)} The {html.escape(game_name(g))} was played "
+                f"{html.escape(when_phrase(g))}{place}.</p>")
+    else:
+        lead = (f"<p>{_link(state, a.idx, 2)} plays {_link(state, h.idx, 2)} in "
+                f"{html.escape(game_phrase(g))} {html.escape(when_phrase(g))}{place}. "
+                f"{_pick_sentence(state, g)}</p>")
+    p = g.get("p_home")
+    strip = ""
+    if p is not None and not g.get("done"):
+        strip = _strip(state, [(a.idx, 1 - p), (h.idx, p)])
+    links = (f'<p><a href="../">Every bowl game</a> &middot; <a href="../../playoff/">The playoff '
+             f'bracket</a> &middot; <a href="../../team/{P.slug(a.school)}/">{html.escape(a.school)}</a>'
+             f' &middot; <a href="../../team/{P.slug(h.school)}/">{html.escape(h.school)}</a></p>')
+    return f"""<p class="mu-k">{html.escape(game_name(g))}</p>
+<h1>{html.escape(a.school)} vs {html.escape(h.school)}</h1>
+<p class="foot">{"Final" if g.get("done") else html.escape(kickoff(g))}. Updated {now:%B} {now.day}.</p>
+{lead}
+<div class="matchup">{strip}
+<div class="mu-grid">{_side_panel(state, g, "away")}{_side_panel(state, g, "home")}</div>
+</div>
+{P._faq_html(matchup_questions(state, g))}
+{links}"""

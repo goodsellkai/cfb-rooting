@@ -1779,6 +1779,8 @@ body.seasontab .guideonly { display: none; }
 .bx-h { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px;
         font-size: 12px; color: var(--muted); }
 .bx-h b { color: var(--ink-2); font-weight: 700; }
+.bx-h b a { color: inherit; text-decoration: none; }
+.bx-h b a:hover { text-decoration: underline; }
 .bx-h .kick.on { color: var(--ink); font-weight: 650; }
 .bx .strip { display: flex; gap: 1px; height: 5px; margin: 6px 0 3px; border-radius: 2px; overflow: hidden; }
 .strip i { flex: 1 1 0; min-width: 2px; background: var(--c); }
@@ -1860,6 +1862,40 @@ table.rounds td.bye { color: var(--muted); font-size: 13px; }
 table.rounds tr.gone td { opacity: .5; }
 table.rounds .rk { width: 3rem; color: var(--muted); }
 .confpost-sec { margin: 0 0 26px; }
+/* A game's own page: the two teams side by side, each with its chance and
+   its season, under a strip of their colours split by the pick. */
+.gm .gw b a { color: inherit; text-decoration: none; }
+.gm .gw b a:hover { text-decoration: underline; }
+.mu-k { margin: 0 0 4px; font-size: 14px; font-weight: 750; color: var(--muted); font-stretch: 88%; }
+.matchup { margin: 18px 0 26px; }
+.matchup > .strip { display: flex; gap: 2px; height: 8px; margin-bottom: 14px; border-radius: 3px; overflow: hidden; }
+.mu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.mu-side { min-width: 0; }
+.mu-top { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; align-items: center;
+          padding-bottom: 10px; border-bottom: 2px solid var(--ink); }
+body.info .intro .mu-top img { width: 44px; height: 44px; object-fit: contain; }
+body.info .intro .mu-top h2 { margin: 0; font-size: 20px; }
+.mu-top h2 a { color: var(--ink); text-decoration: none; }
+body.info .intro .mu-tag { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); }
+.mu-big { display: grid; justify-items: end; }
+.mu-p { font-size: 44px; line-height: .9; font-weight: 820; font-stretch: 64%; color: var(--ink);
+        font-variant-numeric: tabular-nums; }
+.mu-p small { font-size: 20px; }
+.mu-l { font-size: 12.5px; color: var(--muted); }
+body.info .intro .mu-side .stake { margin: 10px 0 0; font-size: 14px; }
+body.info .intro .mu-side h3 { margin: 16px 0 4px; font-size: 13px; color: var(--muted); }
+ol.results { list-style: none; margin: 0; padding: 0; font-stretch: 88%; font-size: 14px; }
+.results li { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) auto; gap: 8px; align-items: center;
+              padding: 4px 0; border-bottom: 1px solid var(--rule-2); }
+.results .wk { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.results .op { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+body.info .intro .results .op img { width: 16px; height: 16px; object-fit: contain; }
+.results b { font-variant-numeric: tabular-nums; }
+.results b.l { color: var(--muted); font-weight: 500; }
+body.info .intro:has(.matchup) { max-width: 980px; }
+@media (max-width: 640px) {
+  .mu-grid { grid-template-columns: minmax(0, 1fr); }
+}
 /* the bracket needs the page's full width; its prose keeps a reading width */
 body.info .intro:has(.cfpb) { max-width: var(--page); }
 body.info .intro:has(.cfpb) > p, body.info .intro:has(.cfpb) > .faq,

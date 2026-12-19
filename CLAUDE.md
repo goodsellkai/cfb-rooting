@@ -311,7 +311,11 @@ section that stays on screen after the app loads and is what crawlers read.
   a team whose season is over get a card in the band instead of the bars
   (`postCardHTML`, `body.nopath`). In the bracket each game is a box of
   everyone who could still win it, a strip of their colours sized by their
-  chance. Records count the title game and the postseason. ESPN's default
+  chance. Each bowl and playoff game with both teams known has its own page
+  at `/bowls/<bowl>/` (a first-round game goes by its teams), written as
+  the searches for a game ask, "X vs Y prediction", and linked from every
+  list it is in (`game_slug`, `matchup_body`). Records count the title game
+  and the postseason. ESPN's default
   scoreboard is every bowl at once in December, about 560 KB, so the page
   asks for today's date instead (`scoreboardURLs`). Before the field is set
   none of this shows. Names already taken elsewhere in the stylesheet bit
