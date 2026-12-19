@@ -271,7 +271,7 @@ def republish(out: Path, source: str, log=print) -> None:
     # written without them.
     write_front(out, state, teams, n_sims, standing, template, site_card, stakes,
                 first["league"], published.get("projection"),
-                published.get("ccg_pairs"), conf_stakes, team_cards)
+                published.get("ccg_pairs"), conf_stakes, team_cards, shares)
 
     log(f"{out}: {size / 1e6:.0f} MB in {time.perf_counter() - t0:.0f}s, "
         f"numbers unchanged from {source}")

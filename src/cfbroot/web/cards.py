@@ -352,6 +352,39 @@ def draw_site(week: int, race, index_by_name: dict, logos: Logos, path: Path,
     _finish(img, path)
 
 
+def draw_game(sides, line: str, logos: Logos, path: Path):
+    """A game's card: the two teams side by side in their own colours, each
+    with its chance to win, or its score once the game is over. ``sides`` is
+    two of (team, record, number, unit, label)."""
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (W * K, H * K), (243, 245, 242))
+    d = ImageDraw.Draw(img)
+    half = W // 2
+    for i, (team, record, num, unit, label) in enumerate(sides):
+        col = rgb(team.color) or TURF
+        fg = INK if is_light(col) else (255, 255, 255)
+        x0 = i * half
+        d.rectangle([x0 * K, 0, (x0 + half) * K, BAND * K], fill=col)
+        _tile(img, (x0 + 56, 56), 120, logos.get(team.logo),
+              team.abbreviation or team.school[:3].upper())
+        nx = x0 + 56 + 120 + 26
+        nf = _fit(team.school, x0 + half - nx - 36, 66, 70, 820, 34)
+        _text(d, (nx, 56 + 70), team.school, nf, fg)
+        _text(d, (nx, 56 + 112), record, font(32, 92, 500), fg)
+        nfont = font(196, 64, 820)
+        pfont = font(100, 64, 760)
+        _text(d, (x0 + 56, 420), num, nfont, fg)
+        nw = _len(num, nfont)
+        if unit:
+            _text(d, (x0 + 56 + nw + 4, 420), unit, pfont, fg)
+            nw += 4 + _len(unit, pfont)
+        _text(d, (x0 + 56 + nw + 22, 420), label, font(40, 84, 650), fg)
+    d.rectangle([0, BAND * K, W * K, H * K], fill=(243, 245, 242))
+    _strip_line(img, d, [("t", line)], PAD, BAND + 88, W - 2 * PAD - 360)
+    _brand(img, d, W - PAD, BAND + 86)
+    _finish(img, path)
+
+
 class Cards:
     """Writes the cards for one build and says where each one is."""
 
@@ -382,6 +415,39 @@ class Cards:
             draw_team(story, team, team.color, self.logos, self.index, self.out / rel)
         except Exception as exc:               # noqa: BLE001
             self.log(f"  no card for {team.school}: {exc}")
+            return None
+        return f"{pages.SITE_URL}/{rel}"
+
+    def game(self, state, g) -> str | None:
+        """Draw a bowl or playoff game's card; its address, or None."""
+        if not self.ok:
+            return None
+        from . import post
+        slug = post.game_slug(state, g)
+        if not slug:
+            return None
+        rel = card_path(f"game-{slug}", self.stamp)
+        by_idx = {t.idx: t for t in state.teams}
+        try:
+            sides = []
+            for side in ("away", "home"):
+                t = by_idx[g[side]]
+                w, l = post.full_record(state, t.idx)
+                seed = g.get(f"{side}_seed")
+                rank = post._rank(state, t.idx)
+                rec = f"{w}-{l}" + (f", No. {seed} seed" if seed else
+                                    f", CFP No. {rank}" if rank and rank <= 25 else "")
+                if g.get("done"):
+                    sides.append((t, rec, str(g[f"{side}_points"]), "",
+                                  "Won" if post.won(g, t.idx) else "Lost"))
+                else:
+                    p = post.chance(g, t.idx)
+                    sides.append((t, rec, f"{100 * p:.0f}", "%", "to win"))
+            line = (f"{post.game_name(g)}, final" if g.get("done")
+                    else f"{post.game_name(g)}: {post.kickoff(g)}")
+            draw_game(sides, line, self.logos, self.out / rel)
+        except Exception as exc:               # noqa: BLE001
+            self.log(f"  no card for {slug}: {exc}")
             return None
         return f"{pages.SITE_URL}/{rel}"
 

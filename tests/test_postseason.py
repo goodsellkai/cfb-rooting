@@ -242,3 +242,16 @@ def test_a_list_links_each_game_to_its_page(seeded):
     state, league, seeds = seeded
     body = post.bowls_body(state, league.n_sims)
     assert 'href="../bowls/music-city-bowl/"' in body
+
+
+def test_a_game_card_draws(seeded, tmp_path):
+    from cfbroot.web import cards
+    state, league, seeds = seeded
+    shares = cards.Cards(tmp_path, state, log=lambda *a: None)
+    if not shares.ok:
+        pytest.skip("cards cannot be drawn here")
+    for g in post.matchup_games(state):
+        url = shares.game(state, g)
+        assert url and url.endswith(".jpg")
+    drawn = list((tmp_path / "card").glob("game-*.jpg"))
+    assert len(drawn) == len(post.matchup_games(state))

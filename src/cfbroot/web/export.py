@@ -185,7 +185,7 @@ def write_meta(out: Path, state, teams, n_sims: int, template: str) -> None:
 def write_front(out: Path, state, teams, n_sims: int, standing,
                 template: str, card: str | None = None, stakes=None,
                 league=None, projection=None, pairs=None, conf_stakes=None,
-                cards=None) -> None:
+                cards=None, shares=None) -> None:
     """The home page, the week's biggest games, the conference races, the
     projected rankings, the full table, how it works and the sitemap.
     ``stakes`` and ``conf_stakes`` are gathered from every team's guide, so
@@ -227,6 +227,7 @@ def write_front(out: Path, state, teams, n_sims: int, standing,
         render(template, pages.privacy_head(), pages.privacy_body(), 1, info=True),
         encoding="utf-8")
     from . import post
+    game_cards = {}
     if post.seeded(state):
         # The bracket and the bowls, once the committee has seeded the field.
         for name, head, body in (("playoff", post.playoff_head, post.playoff_body),
@@ -237,12 +238,17 @@ def write_front(out: Path, state, teams, n_sims: int, standing,
                 render(template, head(state, n_sims, card), body(state, n_sims),
                        1, info=True),
                 encoding="utf-8")
-        # Each game with both teams known has a page of its own.
+        # Each game with both teams known has a page of its own, and a card
+        # of the two teams for a link to it.
         for g in post.matchup_games(state):
-            where = out / "bowls" / post.game_slug(state, g)
+            slug = post.game_slug(state, g)
+            where = out / "bowls" / slug
             where.mkdir(parents=True, exist_ok=True)
+            gcard = shares.game(state, g) if shares is not None else None
+            if gcard:
+                game_cards[f"{pages.SITE_URL}/bowls/{slug}/"] = gcard
             (where / "index.html").write_text(
-                render(template, post.matchup_head(state, g, card),
+                render(template, post.matchup_head(state, g, gcard or card),
                        post.matchup_body(state, g), 2, info=True),
                 encoding="utf-8")
     ranked = out / "cfp-rankings"
@@ -266,6 +272,7 @@ def write_front(out: Path, state, teams, n_sims: int, standing,
                    2, info=True),
             encoding="utf-8")
     cards = dict(cards or {})
+    cards.update(game_cards)
     if card:
         cards.setdefault(pages.SITE_URL + "/", card)
     (out / "sitemap.xml").write_text(pages.sitemap(page_urls(out), cards),
@@ -399,7 +406,8 @@ def export(out: Path, year: int | None = None, n_sims: int = DEFAULT_SIMS,
         if i % 25 == 0 or i == len(teams):
             log(f"  wrote {i} / {len(teams)} teams")
     write_front(out, state, teams, n_sims, standing, template, site_card, stakes,
-                league, projection, payload["ccg_pairs"], conf_stakes, team_cards)
+                league, projection, payload["ccg_pairs"], conf_stakes, team_cards,
+                shares)
 
     (out / "data" / "season").mkdir()
     (out / "data" / "season" / "fresh").mkdir()

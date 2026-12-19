@@ -314,7 +314,8 @@ section that stays on screen after the app loads and is what crawlers read.
   chance. Each bowl and playoff game with both teams known has its own page
   at `/bowls/<bowl>/` (a first-round game goes by its teams), written as
   the searches for a game ask, "X vs Y prediction", and linked from every
-  list it is in (`game_slug`, `matchup_body`). Records count the title game
+  list it is in (`game_slug`, `matchup_body`), with a share card of the two
+  teams in their colours (`cards.draw_game`). Records count the title game
   and the postseason. ESPN's default
   scoreboard is every bowl at once in December, about 560 KB, so the page
   asks for today's date instead (`scoreboardURLs`). Before the field is set
