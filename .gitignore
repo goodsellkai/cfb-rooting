@@ -12,4 +12,5 @@ runs/
 build/
 dist/
 site/
+shots/
 .claude/settings.local.json
