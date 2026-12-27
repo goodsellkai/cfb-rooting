@@ -5,8 +5,12 @@ name: Tests
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   pytest:
@@ -21,6 +25,18 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      # Quick checks first. These were editor hooks, which a cloud session does
+      # not run.
+      - name: No key files
+        run: |
+          if git ls-files | grep -E '(^|/)[^/]*\.env(\.|$)' | grep -v '\.env\.example$'; then
+            echo "::error::a file that holds keys is in the repository"; exit 1
+          fi
+
+      # The site has no bundler, so nothing else would catch a syntax error.
+      - name: Parse the page scripts
+        run: for f in src/cfbroot/web/static/*.js; do node --check "$f"; done
 
       - name: Install
         run: pip install . pytest
@@ -43,3 +59,28 @@ jobs:
       # The tests use fabricated seasons, so nothing here calls ESPN.
       - name: Test
         run: pytest -q
+
+  # Says so when a commit is not in Kai's name. Not required to merge.
+  authorship:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+      - name: Commits are Kai's, with no co-author
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=0
+          for c in $(git rev-list "$BASE..$HEAD"); do
+            if [ "$(git log -1 --format=%ae "$c")" != "goodsellkai@gmail.com" ]; then
+              echo "::error::$c has another author"; bad=1
+            fi
+            if git log -1 --format=%B "$c" | grep -qi '^co-authored-by:'; then
+              echo "::error::$c has a co-author trailer"; bad=1
+            fi
+          done
+          exit $bad
